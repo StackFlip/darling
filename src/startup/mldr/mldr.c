@@ -34,11 +34,15 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <endian.h>
 #include "commpage.h"
 #include "loader.h"
+#ifdef XSIM_MAIN_DESCRIPTOR_DIAGNOSTIC
+#include "main_image_descriptor.h"
+#endif
 #include <sys/resource.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <darlingserver/rpc.h>
+#include "startup_commit.h"
 #include <sys/ptrace.h>
 #include <pthread.h>
 #include <sys/utsname.h>
@@ -116,6 +120,7 @@ int main(int argc, char** argv, char** envp)
 	const char* orig_argv1 = NULL;
 
 	mldr_load_results.kernfd = -1;
+	mldr_load_results.main_image_fd = -1;
 	mldr_load_results.argc = argc;
 	mldr_load_results.argv = argv;
 
@@ -275,6 +280,32 @@ int main(int argc, char** argv, char** envp)
 
 	__mldr_main_stack_top = (void*)mldr_load_results.stack_top;
 
+	/* Consume the actual load descriptor before any guest instruction.  This
+	 * observation grants no process/signature status and adds no late RPC. */
+	int main_fd = mldr_load_results.main_image_fd;
+	mldr_load_results.main_image_fd = -1;
+	#ifdef XSIM_MAIN_DESCRIPTOR_DIAGNOSTIC
+	struct xsim_main_descriptor observed;
+	int descriptor_error = xsim_main_descriptor_observe(main_fd,
+		mldr_load_results.main_slice_offset, mldr_load_results.main_slice_size,
+		mldr_load_results.mh, &observed);
+	#endif
+	int commit_status = xsim_startup_commit(main_fd, mldr_load_results.main_slice_offset,
+		mldr_load_results.main_slice_size, mldr_load_results.mh);
+	int descriptor_closed = main_fd < 0 ? -1 : 0;
+	#ifdef XSIM_MAIN_DESCRIPTOR_DIAGNOSTIC
+	fprintf(stderr, "XSIM_MAIN_DESCRIPTOR pid=%d error=%d fd_closed=%d "
+		"dev=%llu ino=%llu size=%llu slice=%llu:%llu header=%#lx mount_readonly=%d "
+		"runtime_status_authority=0\n", getpid(), descriptor_error, descriptor_closed,
+		(unsigned long long)observed.device, (unsigned long long)observed.inode,
+		(unsigned long long)observed.file_size, (unsigned long long)observed.slice_offset,
+		(unsigned long long)observed.slice_size, (unsigned long)observed.header,
+		observed.mount_readonly);
+	#else
+	(void)descriptor_closed;
+	#endif
+	/* Unconfirmed closure forbids every guest instruction. */
+	if (commit_status) _exit(commit_status);
 	start_thread(&mldr_load_results);
 
 	__builtin_unreachable();
@@ -285,11 +316,20 @@ void load(const char* path, cpu_type_t forced_arch, bool expect_dylinker, char**
 	int fd;
 	uint32_t magic;
 
-	fd = open(path, O_RDONLY);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd == -1)
 	{
 		fprintf(stderr, "Cannot open %s: %s\n", path, strerror(errno));
 		exit(1);
+	}
+
+	if (!expect_dylinker) {
+		struct stat main_file;
+		if (fstat(fd, &main_file) || main_file.st_size < 0) {
+			fprintf(stderr, "Cannot stat the actual main descriptor\n");
+			exit(1);
+		}
+		lr->main_slice_size = (uint64_t)main_file.st_size;
 	}
 
 	// We need to read argv[1] and detect whether it's a 32 or 64-bit application.
@@ -334,7 +374,10 @@ void load(const char* path, cpu_type_t forced_arch, bool expect_dylinker, char**
 		exit(1);
 	}
 
-	close(fd);
+	if (!expect_dylinker && !lr->_32on64)
+		lr->main_image_fd = fd;
+	else
+		close(fd);
 }
 
 static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char** argv, struct load_results* lr) {
@@ -423,6 +466,7 @@ static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char*
 		exit(1);
 	}
 
+	if (!expect_dylinker) lr->main_slice_size = best_arch.size;
 	if (lseek(fd, best_arch.offset, SEEK_SET) == -1)
 	{
 		fprintf(stderr, "Cannot seek to selected arch in fat binary.\n");
@@ -883,6 +927,17 @@ static void setup_space(struct load_results* lr, bool is_64_bit) {
 	int dummy_stack_variable;
 	if (dserver_rpc_checkin(false, &dummy_stack_variable, lifetime_pipe[0]) < 0) {
 		fprintf(stderr, "Failed to checkin with darlingserver\n");
+		exit(1);
+	}
+
+	// Only authenticated metadata for this committed image controls applep.
+	lr->exec_spawn_flags = 0;
+	uint64_t nano_metadata = 0;
+	int spawn_info_status = dserver_rpc_watchports(8, 0, NULL, 0, 0, &nano_metadata);
+	lr->exec_spawn_flags = (uint32_t)nano_metadata;
+	if (spawn_info_status != 0 || (lr->exec_spawn_flags & ~MLDR_EXEC_SPAWN_NANO)) {
+		fprintf(stderr, "Failed to retrieve supported exec spawn metadata: %d, flags %#x\n",
+			spawn_info_status, lr->exec_spawn_flags);
 		exit(1);
 	}
 

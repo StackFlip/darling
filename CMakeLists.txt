@@ -263,3 +263,15 @@ endif(NOT DEBIAN_PACKAGING)
 add_custom_target(uninstall
 	COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/uninstall
 	COMMENT "Uninstall Darling and kernel module")
+
+# Bind server startup to the loader produced by this build.
+if(TARGET darlingserver AND TARGET mldr)
+ set(xsim_hash_header ${CMAKE_BINARY_DIR}/xsim-loader-hash.h)
+ add_custom_command(OUTPUT ${xsim_hash_header}
+  COMMAND ${CMAKE_COMMAND} -DLOADER=$<TARGET_FILE:mldr> -DOUTPUT=${xsim_hash_header} -P ${CMAKE_SOURCE_DIR}/src/startup/mldr/xsim-loader-hash.cmake
+  DEPENDS mldr ${CMAKE_SOURCE_DIR}/src/startup/mldr/xsim-loader-hash.cmake)
+ add_custom_target(xsim_loader_hash DEPENDS ${xsim_hash_header})
+ add_dependencies(darlingserver xsim_loader_hash)
+ target_compile_options(darlingserver PRIVATE -include ${xsim_hash_header})
+ target_compile_definitions(darlingserver PRIVATE XSIM_MAIN_VERDICT_HEADER="${CMAKE_SOURCE_DIR}/src/startup/mldr/xsim-main-verdict.hpp")
+endif()

@@ -26,7 +26,7 @@ set(mldr_sources
 add_executable(mldr ${mldr_sources})
 
 target_compile_options(mldr PRIVATE -pthread)
-target_link_options(mldr PRIVATE -pthread)
+target_link_options(mldr PRIVATE -pthread -static)
 
 target_link_libraries(mldr PRIVATE -lrt -ldl mldr_dserver_rpc -lm)
 

@@ -1,4 +1,7 @@
 FUNCTION(use_ld64 target)
+	foreach(xsim_lib libxsim_kernel libxsim_process libxsim_mk_timer libxsim_remap)
+		set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dylib_file,/usr/lib/system/${xsim_lib}.dylib:${CMAKE_BINARY_DIR}/xsim-link-stubs/${xsim_lib}.dylib")
+	endforeach()
 	set_property(TARGET ${target} APPEND_STRING PROPERTY
 		LINK_FLAGS " -fuse-ld=${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/ld64/src/${APPLE_TARGET_TRIPLET_PRIMARY}-ld ")
 
