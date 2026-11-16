@@ -53,3 +53,6 @@ if (BUILD_TARGET_32BIT)
 
 	install(TARGETS mldr32 DESTINATION libexec/darling/usr/libexec/darling)
 endif()
+
+# mldr is defined now; connect its bytes to the server startup witness.
+xsim_pin_startup_loader()
