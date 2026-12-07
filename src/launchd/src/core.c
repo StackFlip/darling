@@ -4678,9 +4678,14 @@ job_start_child(job_t j)
 	        j->jetsam_priority, j->jetsam_memlimit));
 #endif
 
+#ifndef XSIM_HOST_HAS_IMPORTANCE_WATCH
+#define XSIM_HOST_HAS_IMPORTANCE_WATCH 0
+#endif
+	kern_return_t kr = 0;
+#if XSIM_HOST_HAS_IMPORTANCE_WATCH
 	mach_port_array_t sports = NULL;
 	mach_msg_type_number_t sports_cnt = 0;
-	kern_return_t kr = vproc_mig_get_listener_port_rights(bootstrap_port, &sports, &sports_cnt);
+	kr = vproc_mig_get_listener_port_rights(bootstrap_port, &sports, &sports_cnt);
 	if (kr == 0 && sports_cnt) {
 		/* For some reason, this SPI takes a count as a signed quantity. */
 		(void)posix_spawnattr_set_importancewatch_port_np(&spattr, (int)sports_cnt, sports);
@@ -4698,6 +4703,7 @@ job_start_child(job_t j)
 	} else if (kr != BOOTSTRAP_UNKNOWN_SERVICE) {
 		(void)job_assumes_zero(j, kr);
 	}
+#endif
 
 #if TARGET_OS_EMBEDDED
 	if (!j->app || j->system_app) {
