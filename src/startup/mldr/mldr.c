@@ -888,8 +888,16 @@ static void setup_space(struct load_results* lr, bool is_64_bit) {
 
 	struct rlimit limit;
 	getrlimit(RLIMIT_STACK, &limit);
-	// allocate a few pages 16 pages if it's less than the limit; otherwise, allocate the limit
-	unsigned long size = PAGE_SIZE * 16;
+	size_t arg_env_bytes = 0;
+	for (size_t i = 0; i < lr->argc && lr->argv[i]; ++i) {
+		arg_env_bytes += strlen(lr->argv[i]) + 1;
+	}
+	for (size_t i = 0; i < lr->envc && lr->envp[i]; ++i) {
+		arg_env_bytes += strlen(lr->envp[i]) + 1;
+	}
+	size_t stack_reserve = arg_env_bytes + (lr->argc + lr->envc + 16) * sizeof(unsigned long) + 8192;
+	// allocate 16 pages plus space for copied argv/envp strings and pointers; otherwise, allocate the limit
+	unsigned long size = PAGE_SIZE * 16 + ((stack_reserve + PAGE_SIZE - 1) & ~(unsigned long)(PAGE_SIZE - 1));
 	if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < size) {
 		size = limit.rlim_cur;
 	}
