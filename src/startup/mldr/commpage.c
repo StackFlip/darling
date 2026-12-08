@@ -1,5 +1,9 @@
 #include "commpage.h"
+#include <stdint.h>
 #include <sys/mman.h>
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 #include <stdio.h>
 #include <errno.h>
 #include <tgmath.h>
@@ -48,11 +52,18 @@ void commpage_setup(bool _64bit)
 	uint8_t *user_page_shift, *kernel_page_shift;
 	struct sysinfo si;
 
-	commpage = (uint8_t*) mmap((void*)(_64bit ? _COMM_PAGE64_BASE_ADDRESS : _COMM_PAGE32_BASE_ADDRESS),
-			_64bit ? _COMM_PAGE64_AREA_LENGTH : _COMM_PAGE32_AREA_LENGTH, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-	if (commpage == MAP_FAILED)
+	uintptr_t target_addr = _64bit ? (uintptr_t)_COMM_PAGE64_BASE_ADDRESS : (uintptr_t)_COMM_PAGE32_BASE_ADDRESS;
+	size_t area_len = _64bit ? (size_t)_COMM_PAGE64_AREA_LENGTH : (size_t)_COMM_PAGE32_AREA_LENGTH;
+	commpage = (uint8_t*) mmap((void*)target_addr, area_len,
+			PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0);
+	if (commpage == MAP_FAILED && errno == EOPNOTSUPP) {
+		commpage = (uint8_t*) mmap((void*)target_addr, area_len,
+				PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	}
+	if (commpage == MAP_FAILED || (uintptr_t)commpage != target_addr)
 	{
-		fprintf(stderr, "Cannot mmap commpage: %s\n", strerror(errno));
+		fprintf(stderr, "Cannot mmap commpage at 0x%lx (got %p): %s\n",
+				(unsigned long)target_addr, (void*)commpage, strerror(errno));
 		exit(1);
 	}
 
