@@ -177,12 +177,12 @@ int main(int argc, char ** argv)
 		pidInit = spawnInitProcess();
 		putInitPid(pidInit);
 		
-		// Wait until shellspawn starts
-		for (int i = 0; i < 15; i++)
+		// Wait until shellspawn starts (15 s budget at 10 ms granularity)
+		for (int i = 0; i < 1500; i++)
 		{
 			if (access(socketPath, F_OK) == 0)
 				break;
-			sleep(1);
+			usleep(10000);
 		}
 	}
 
