@@ -35,6 +35,9 @@ int __darling_thread_terminate(void* stackaddr,
 void* __darling_thread_get_stack(void);
 int __darling_thread_rpc_socket(void);
 void __darling_thread_rpc_socket_refresh(void);
+int __darling_cached_getpid(void);
+int __darling_cached_gettid(void);
+void __darling_pid_tid_postfork(void);
 
 #ifdef __cplusplus
 }

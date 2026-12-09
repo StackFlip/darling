@@ -11,6 +11,8 @@
 #include <sys/un.h>
 #include <sys/socket.h>
 #include <fcntl.h>
+#include <time.h>
+#include <sys/time.h>
 
 #include <darlingserver/rpc.h>
 
@@ -84,6 +86,22 @@ static int __dserver_process_lifetime_pipe_refresh() {
 	return pipe[0];
 }
 
+static int linux_clock_gettime_vdso(int clockid, void* tp)
+{
+	if (clock_gettime((clockid_t)clockid, (struct timespec*)tp) == 0)
+		return 0;
+	int err = errno;
+	return err > 0 ? -err : -22;
+}
+
+static int linux_gettimeofday_vdso(void* tv, void* tz)
+{
+	if (gettimeofday((struct timeval*)tv, (struct timezone*)tz) == 0)
+		return 0;
+	int err = errno;
+	return err > 0 ? -err : -22;
+}
+
 void elfcalls_make(struct elf_calls* calls)
 {
 	calls->dlopen = dlopen_simple;
@@ -126,4 +144,10 @@ void elfcalls_make(struct elf_calls* calls)
 	calls->dserver_get_process_lifetime_pipe = __dserver_get_process_lifetime_pipe;
 	calls->dserver_process_lifetime_pipe_refresh = __dserver_process_lifetime_pipe_refresh;
 	calls->dserver_close_process_lifetime_pipe = __mldr_close_process_lifetime_pipe;
+
+	calls->linux_clock_gettime = linux_clock_gettime_vdso;
+	calls->linux_gettimeofday = linux_gettimeofday_vdso;
+	calls->linux_getpid = __darling_cached_getpid;
+	calls->linux_gettid = __darling_cached_gettid;
+	calls->linux_pid_tid_postfork = __darling_pid_tid_postfork;
 }

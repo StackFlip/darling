@@ -71,6 +71,13 @@ struct elf_calls
 	int (*dserver_get_process_lifetime_pipe)(void);
 	int (*dserver_process_lifetime_pipe_refresh)(void);
 	void (*dserver_close_process_lifetime_pipe)(int fd);
+
+	// Fast Linux vDSO time & cached process/thread identity (append-only)
+	int (*linux_clock_gettime)(int clockid, void* tp);
+	int (*linux_gettimeofday)(void* tv, void* tz);
+	int (*linux_getpid)(void);
+	int (*linux_gettid)(void);
+	void (*linux_pid_tid_postfork)(void);
 };
 
 #endif

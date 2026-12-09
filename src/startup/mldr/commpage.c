@@ -137,67 +137,83 @@ uint64_t get_cpu_caps(void)
 
 	{
 		union cpu_flags1 eax;
-		union cpu_flags2 ecx;
-		union cpu_flags3 edx;
-		uint32_t ebx;
+		union cpu_flags3 ecx;
+		union cpu_flags2 edx;
+		uint32_t ebx = 0;
 
 		eax.reg = ecx.reg = edx.reg = 0;
 		__cpuid(1, eax.reg, ebx, ecx.reg, edx.reg);
 
-		if (ecx.mmx)
+		if (edx.mmx)
 			caps |= kHasMMX;
-		if (ecx.sse)
+		if (edx.sse)
 			caps |= kHasSSE;
-		if (ecx.sse2)
+		if (edx.sse2)
 			caps |= kHasSSE2;
-		if (edx.sse3)
+		if (ecx.sse3)
 			caps |= kHasSSE3;
-		if (ecx.ia64)
-			caps |= k64Bit;
-		if (edx.ssse3)
+		if (ecx.ssse3)
 			caps |= kHasSupplementalSSE3;
-		if (edx.sse41)
+		if (ecx.sse41)
 			caps |= kHasSSE4_1;
-		if (edx.sse42)
+		if (ecx.sse42)
 			caps |= kHasSSE4_2;
-		if (edx.aes)
+		if (ecx.aes)
 			caps |= kHasAES;
-		if (edx.avx)
-			caps |= kHasAVX1_0;
-		if (edx.rdrnd)
+		if (ecx.rdrnd)
 			caps |= kHasRDRAND;
-		if (edx.fma)
-			caps |= kHasFMA;
-		if (edx.f16c)
-			caps |= kHasF16C;
+		if (ecx.osxsave) {
+			if (ecx.avx)
+				caps |= kHasAVX1_0;
+			if (ecx.fma)
+				caps |= kHasFMA;
+			if (ecx.f16c)
+				caps |= kHasF16C;
+		}
 	}
 	{
-		union cpu_flags4 ebx;
-		union cpu_flags5 ecx;
-		uint32_t edx = 0, eax = 7;
+		uint32_t ext_max = 0, ext_ebx = 0, ext_ecx = 0, ext_edx = 0;
+		__cpuid(0x80000000u, ext_max, ext_ebx, ext_ecx, ext_edx);
+		if (ext_max >= 0x80000001u) {
+			uint32_t ext_eax = 0;
+			__cpuid(0x80000001u, ext_eax, ext_ebx, ext_ecx, ext_edx);
+			if (ext_edx & (1u << 29))
+				caps |= k64Bit;
+		}
+	}
+	{
+		uint32_t max_leaf = 0, leaf0_b = 0, leaf0_c = 0, leaf0_d = 0;
+		__cpuid(0u, max_leaf, leaf0_b, leaf0_c, leaf0_d);
+		if (max_leaf >= 7u) {
+			union cpu_flags4 ebx;
+			union cpu_flags5 ecx;
+			uint32_t edx = 0, eax = 0;
 
-		__cpuid(7, eax, ebx.reg, ecx.reg, edx);
+			ebx.reg = 0;
+			ecx.reg = 0;
+			__cpuid_count(7u, 0u, eax, ebx.reg, ecx.reg, edx);
 
-		if (ebx.erms)
-			caps |= kHasENFSTRG;
-		if (ebx.avx2)
-			caps |= kHasAVX2_0;
-		if (ebx.bmi1)
-			caps |= kHasBMI1;
-		if (ebx.bmi2)
-			caps |= kHasBMI2;
-		if (ebx.rtm)
-			caps |= kHasRTM;
-		if (ebx.hle)
-			caps |= kHasHLE;
-		if (ebx.rdseed)
-			caps |= kHasRDSEED;
-		if (ebx.adx)
-			caps |= kHasADX;
-		if (ebx.mpx)
-			caps |= kHasMPX;
-		if (ebx.sgx)
-			caps |= kHasSGX;
+			if (ebx.erms)
+				caps |= kHasENFSTRG;
+			if (ebx.avx2 && (caps & kHasAVX1_0))
+				caps |= kHasAVX2_0;
+			if (ebx.bmi1)
+				caps |= kHasBMI1;
+			if (ebx.bmi2)
+				caps |= kHasBMI2;
+			if (ebx.rtm)
+				caps |= kHasRTM;
+			if (ebx.hle)
+				caps |= kHasHLE;
+			if (ebx.rdseed)
+				caps |= kHasRDSEED;
+			if (ebx.adx)
+				caps |= kHasADX;
+			if (ebx.mpx)
+				caps |= kHasMPX;
+			if (ebx.sgx)
+				caps |= kHasSGX;
+		}
 	}
 
 	return caps;

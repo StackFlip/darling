@@ -48,6 +48,8 @@ static __thread void* t_freeaddr;
 static __thread size_t t_freesize;
 static __thread int t_server_socket = -1;
 static __thread darling_thread_create_callbacks_t t_callbacks = NULL;
+static int g_cached_pid = 0;
+static __thread int t_cached_tid = 0;
 
 typedef void (*thread_ep)(void**, int, ...);
 struct arg_struct
@@ -204,6 +206,7 @@ void* __darling_thread_create(unsigned long stack_size, unsigned long pth_obj_si
 
 static void* darling_thread_entry(void* p)
 {
+	t_cached_tid = (int)syscall(SYS_gettid);
 	struct arg_struct* in_args = (struct arg_struct*) p;
 	struct arg_struct args;
 
@@ -401,6 +404,7 @@ int __darling_thread_rpc_socket(void) {
 };
 
 void __darling_thread_rpc_socket_refresh(void) {
+	__darling_pid_tid_postfork();
 	int new_rpc_fd = __mldr_create_rpc_socket();
 	if (new_rpc_fd < 0) {
 		abort();
@@ -409,7 +413,31 @@ void __darling_thread_rpc_socket_refresh(void) {
 	t_server_socket = new_rpc_fd;
 
 	// if this is the main thread, also update the socket used by mldr
-	if (getpid() == syscall(SYS_gettid)) {
+	if (__darling_cached_getpid() == __darling_cached_gettid()) {
 		__dserver_main_thread_socket_fd = t_server_socket;
 	}
 };
+
+int __darling_cached_getpid(void) {
+	int p = __atomic_load_n(&g_cached_pid, __ATOMIC_RELAXED);
+	if (__builtin_expect(p == 0, 0)) {
+		p = (int)syscall(SYS_getpid);
+		__atomic_store_n(&g_cached_pid, p, __ATOMIC_RELAXED);
+	}
+	return p;
+}
+
+int __darling_cached_gettid(void) {
+	int t = t_cached_tid;
+	if (__builtin_expect(t == 0, 0)) {
+		t = (int)syscall(SYS_gettid);
+		t_cached_tid = t;
+	}
+	return t;
+}
+
+void __darling_pid_tid_postfork(void) {
+	int p = (int)syscall(SYS_getpid);
+	__atomic_store_n(&g_cached_pid, p, __ATOMIC_RELAXED);
+	t_cached_tid = (int)syscall(SYS_gettid);
+}
