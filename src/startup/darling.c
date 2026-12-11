@@ -184,6 +184,12 @@ int main(int argc, char ** argv)
 				break;
 			usleep(1000);
 		}
+
+		if (access(socketPath, F_OK) != 0)
+		{
+			fprintf(stderr, "Timed out waiting for shellspawn in container\n");
+			return 1;
+		}
 	}
 
 #if USE_LINUX_4_11_HACK
@@ -585,6 +591,7 @@ void setupShellspawnEnv(int sockfd)
 		"PATH",
 		"TMPDIR",
 		"HOME",
+		"DARLING_PREFIX",
 	};
 
 	char buffer2[4096];
@@ -613,6 +620,10 @@ void setupShellspawnEnv(int sockfd)
 	}
 
 	snprintf(buffer2, sizeof(buffer2), "HOME=/Users/%s", login);
+	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, buffer2);
+
+	// the prefix's path on the host, for darpath
+	snprintf(buffer2, sizeof(buffer2), "DARLING_PREFIX=%s", prefix);
 	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, buffer2);
 
 	for (char** var_ptr = environ; *var_ptr != NULL; ++var_ptr) {
@@ -1163,19 +1174,11 @@ pid_t getInitProcess()
 			int rid, eid, sid, fid;
 			if (sscanf(statusBuf, "Uid: %d %d %d %d", &rid, &eid, &sid, &fid) == 4)
 			{
-				uidMatch = 1;
-				uidMatch &= rid == g_originalUid;
-				uidMatch &= eid == g_originalUid;
-				uidMatch &= sid == g_originalUid;
-				uidMatch &= fid == g_originalUid;
+				uidMatch = (rid == g_originalUid && eid == g_originalUid && (sid == g_originalUid || sid == 0));
 			}
 			if (sscanf(statusBuf, "Gid: %d %d %d %d", &rid, &eid, &sid, &fid) == 4)
 			{
-				gidMatch = 1;
-				gidMatch &= rid == g_originalGid;
-				gidMatch &= eid == g_originalGid;
-				gidMatch &= sid == g_originalGid;
-				gidMatch &= fid == g_originalGid;
+				gidMatch = (rid == g_originalGid && eid == g_originalGid && (sid == g_originalGid || sid == 0));
 			}
 			free(statusBuf);
 		}
