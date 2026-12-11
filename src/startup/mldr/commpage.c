@@ -72,10 +72,15 @@ void commpage_setup(bool _64bit)
 		commpage = (uint8_t*) mmap((void*)target_addr, area_len,
 				PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	}
-	if (commpage == MAP_FAILED || (uintptr_t)commpage != target_addr)
+	if (commpage != MAP_FAILED && (uintptr_t)commpage != target_addr) {
+		munmap(commpage, area_len);
+		errno = EEXIST;
+		commpage = MAP_FAILED;
+	}
+	if (commpage == MAP_FAILED)
 	{
-		fprintf(stderr, "Cannot mmap commpage at 0x%lx (got %p): %s\n",
-				(unsigned long)target_addr, (void*)commpage, strerror(errno));
+		fprintf(stderr, "Cannot mmap commpage at 0x%lx: %s\n",
+				(unsigned long)target_addr, strerror(errno));
 		exit(1);
 	}
 
@@ -140,6 +145,13 @@ void commpage_setup(bool _64bit)
 	{
 		uint64_t* memsize = (uint64_t*)CGET(_COMM_PAGE_MEMORY_SIZE);
 		*memsize = si.totalram * si.mem_unit;
+	}
+
+	// The commpage is only written here; guest code only reads it.
+	if (mprotect(commpage, area_len, PROT_READ) != 0)
+	{
+		fprintf(stderr, "Cannot protect commpage: %s\n", strerror(errno));
+		exit(1);
 	}
 }
 

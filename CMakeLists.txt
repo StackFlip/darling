@@ -2,13 +2,15 @@ cmake_minimum_required(VERSION 3.13)
 
 SET(CMAKE_SYSTEM_NAME Linux)
 
-# Detect host architecture before project() since CMAKE_HOST_SYSTEM_PROCESSOR
-# may not be available yet
-execute_process(COMMAND uname -m OUTPUT_VARIABLE _HOST_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
-if (_HOST_ARCH MATCHES "aarch64|arm64")
-	SET(CMAKE_SYSTEM_PROCESSOR "aarch64")
-else()
-	SET(CMAKE_SYSTEM_PROCESSOR "x86-64")
+if (NOT DEFINED CMAKE_SYSTEM_PROCESSOR)
+	# Detect host architecture before project() since CMAKE_HOST_SYSTEM_PROCESSOR
+	# may not be available yet
+	execute_process(COMMAND uname -m OUTPUT_VARIABLE _HOST_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
+	if (_HOST_ARCH MATCHES "aarch64|arm64")
+		SET(CMAKE_SYSTEM_PROCESSOR "aarch64")
+	else()
+		SET(CMAKE_SYSTEM_PROCESSOR "x86-64")
+	endif()
 endif()
 
 # This allows setting the compiler with -DCMAKE_C_COMPILER when configuring.
@@ -154,6 +156,11 @@ if(HAS_NO_OBJC_CONSTANT_LITERALS)
 endif()
 
 set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} ${ASM_IGNORED_WARNINGS}")
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+	set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
+endif()
+set(CMAKE_C_FLAGS_RELEASE "-O2" CACHE STRING "Flags used by the C compiler during release builds." FORCE)
+set(CMAKE_CXX_FLAGS_RELEASE "-O2" CACHE STRING "Flags used by the CXX compiler during release builds." FORCE)
 SET(CMAKE_C_FLAGS_DEBUG "-O0 -ggdb")
 SET(CMAKE_CXX_FLAGS_DEBUG "-O0 -ggdb")
 
