@@ -192,7 +192,16 @@ add_subdirectory(duct/src)
 add_subdirectory(external/syslog)
 add_subdirectory(external/libclosure)
 add_subdirectory(external/keymgr)
+set(_xsim_saved_c_flags_release "${CMAKE_C_FLAGS_RELEASE}")
+set(_xsim_saved_cxx_flags_release "${CMAKE_CXX_FLAGS_RELEASE}")
+set(_xsim_saved_asm_flags_release "${CMAKE_ASM_FLAGS_RELEASE}")
+set(CMAKE_C_FLAGS_RELEASE "")
+set(CMAKE_CXX_FLAGS_RELEASE "")
+set(CMAKE_ASM_FLAGS_RELEASE "")
 add_subdirectory(external/libunwind)
+set(CMAKE_C_FLAGS_RELEASE "${_xsim_saved_c_flags_release}")
+set(CMAKE_CXX_FLAGS_RELEASE "${_xsim_saved_cxx_flags_release}")
+set(CMAKE_ASM_FLAGS_RELEASE "${_xsim_saved_asm_flags_release}")
 add_subdirectory(external/libmalloc)
 add_subdirectory(external/coretls)
 add_subdirectory(libsystem_coreservices)
@@ -451,6 +460,18 @@ add_subdirectory(external/libcxxabi)
 add_subdirectory(external/libcxx)
 
 add_subdirectory(external/libdispatch)
+foreach(_dispatch_target IN ITEMS
+		libdispatch_shared
+		libdispatch_shared_firstpass
+		libdispatch_shared_obj
+		libdispatch_static
+		firehose_xtrace_mig
+		firehose_reply_xtrace_mig
+		protocol_xtrace_mig)
+	if (TARGET "${_dispatch_target}")
+		target_compile_options("${_dispatch_target}" PRIVATE $<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:-O2>)
+	endif()
+endforeach()
 add_subdirectory(external/cctools)
 
 #
