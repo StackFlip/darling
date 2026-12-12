@@ -18,17 +18,61 @@
 */
 
 #import <UIFoundation/NSStringDrawingContext.h>
+#import <darling-stub-forwarding.h>
+
+// The layout results are written by AppKit's string drawing, which reports
+// them through the context.
+@interface NSStringDrawingContext ()
+@property CGFloat actualScaleFactor;
+@property CGFloat actualTrackingAdjustment;
+@property NSRect totalBounds;
+@property NSInteger numberOfLineFragments;
+@property BOOL hasTruncatedRanges;
+@end
 
 @implementation NSStringDrawingContext
 
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, minimumScaleFactor, _minimumScaleFactor, CGFloat, minimumScaleFactor, setMinimumScaleFactor:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, minimumTrackingAdjustment, _minimumTrackingAdjustment, CGFloat, minimumTrackingAdjustment, setMinimumTrackingAdjustment:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, actualScaleFactor, _actualScaleFactor, CGFloat, actualScaleFactor, setActualScaleFactor:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, actualTrackingAdjustment, _actualTrackingAdjustment, CGFloat, actualTrackingAdjustment, setActualTrackingAdjustment:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, totalBounds, _totalBounds, NSRect, totalBounds, setTotalBounds:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, maximumNumberOfLines, _maximumNumberOfLines, NSInteger, maximumNumberOfLines, setMaximumNumberOfLines:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, wrapsForTruncationMode, _wrapsForTruncationMode, BOOL, wrapsForTruncationMode, setWrapsForTruncationMode:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, wantsNumberOfLineFragments, _wantsNumberOfLineFragments, BOOL, wantsNumberOfLineFragments, setWantsNumberOfLineFragments:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, numberOfLineFragments, _numberOfLineFragments, NSInteger, numberOfLineFragments, setNumberOfLineFragments:)
+NS_EXTRA_SYNTHESIZE_ASSIGN(NSStringDrawingContext, hasTruncatedRanges, _hasTruncatedRanges, BOOL, hasTruncatedRanges, setHasTruncatedRanges:)
+NS_EXTRA_DEALLOC(NSStringDrawingContext)
+
+// Scaling and tracking adjustment are never applied by our string drawing, so
+// the actual factors keep their identity values.
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil) {
+        NS_EXTRA(NSStringDrawingContext, self)->_actualScaleFactor = 1.0;
+    }
+    return self;
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

@@ -20,6 +20,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <LaunchServices/LaunchServices.h>
 #include <CarbonCore/MacErrors.h>
+#include <LaunchServices/LaunchServicesPriv.h>
 #include <stdio.h>
 
 OSStatus
@@ -31,8 +32,51 @@ LSOpenURLsWithRole(
   ProcessSerialNumber * outPSNs,
   CFIndex inMaxPSNCount)
 {
-	puts("LSOpenURLsWithRole STUB");
-	return unimpErr;
+	// Without items, the application in inAppParams is just launched.
+	if ((!inURLs || CFArrayGetCount(inURLs) == 0) && (!inAppParams || !inAppParams->application))
+		return paramErr;
+
+	LSLaunchURLSpec spec;
+	memset(&spec, 0, sizeof(spec));
+	spec.itemURLs = inURLs;
+	// Note: inRole is handled by LaunchServices default role resolution
+
+	CFURLRef appURL = NULL;
+	if (inAppParams)
+	{
+		if (inAppParams->application)
+		{
+			char path[4096];
+			// QUIRK: an application FSRef that cannot be converted to a path gives fnfErr (-43), not the
+			// status of FSRefMakePath (-1401 for an invalid FSRef). Not documented. Evidence: black-box
+			// observation of LSOpenURLsWithRole with a bogus FSRef on macOS 27.0.1 (x86_64 under Rosetta; tier 2),
+			// other OS versions not checked.
+			// Test: tests/src/launchservices_open_bad_app_ref.c
+			if (FSRefMakePath(inAppParams->application, (UInt8*) path, sizeof(path) - 1) != noErr)
+				return fnfErr;
+
+			CFStringRef urlStr = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+			if (!urlStr)
+				return coreFoundationUnknownErr;
+			// Application bundles (.app) are directories
+			appURL = CFURLCreateWithFileSystemPath(NULL, urlStr, kCFURLPOSIXPathStyle, TRUE);
+			CFRelease(urlStr);
+			if (!appURL)
+				return coreFoundationUnknownErr;
+		}
+		spec.appURL = appURL;
+		spec.launchFlags = inAppParams->flags;
+		spec.passThruParams = NULL; // passThruParams expects an AEDesc*, not CFArrayRef
+	}
+
+	// A process that is started gets argv after its executable's path, and environment on top of
+	// the session's environment.
+	OSStatus status = _LSOpenFromURLSpecWithParameters(&spec,
+		inAppParams ? inAppParams->argv : NULL, inAppParams ? inAppParams->environment : NULL, NULL, NULL);
+	if (appURL)
+		CFRelease(appURL);
+
+	return status;
 }
 
 OSStatus
@@ -45,6 +89,8 @@ LSOpenItemsWithRole(
   ProcessSerialNumber * outPSNs,
   CFIndex inMaxPSNCount)
 {
+	if (inItemCount < 0 || (inItemCount > 0 && !inItems))
+		return paramErr;
 
 	CFURLRef* urls = (CFURLRef*) malloc(inItemCount * sizeof(CFURLRef));
 
@@ -55,7 +101,7 @@ LSOpenItemsWithRole(
 		OSStatus status = FSRefMakePath(&inItems[i], (UInt8*) path, sizeof(path)-1);
 		if (status != noErr)
 		{
-			for (CFIndex j; j < i; j++)
+			for (CFIndex j = 0; j < i; j++)
 				CFRelease(urls[j]);
 			free(urls);
 			return status;
@@ -67,7 +113,7 @@ LSOpenItemsWithRole(
 	}
 
 	CFArrayRef urlArray = CFArrayCreate(NULL, (const void**) urls, inItemCount, &kCFTypeArrayCallBacks);
-	for (CFIndex i; i < inItemCount; i++)
+	for (CFIndex i = 0; i < inItemCount; i++)
 		CFRelease(urls[i]);
 	free(urls);
 
@@ -90,7 +136,7 @@ OSStatus LSOpenFSRef(const FSRef *inRef, FSRef *outLaunchedRef)
 	CFURLRef url = CFURLCreateWithFileSystemPath(NULL, urlStr, kCFURLPOSIXPathStyle, FALSE);
 	CFRelease(urlStr);
 	
-	CFURLRef launchedUrl;
+	CFURLRef launchedUrl = NULL;
 	status = LSOpenCFURLRef(url, &launchedUrl);
 
 	CFRelease(url);
@@ -98,14 +144,18 @@ OSStatus LSOpenFSRef(const FSRef *inRef, FSRef *outLaunchedRef)
 	if (status != noErr)
 		return status;
 
-	if (outLaunchedRef)
+	if (outLaunchedRef && launchedUrl)
 	{
-		CFStringRef path = CFURLCopyFileSystemPath(launchedUrl, kCFURLPOSIXPathStyle);
-		status = FSPathMakeRef((const UInt8*) CFStringGetCStringPtr(path, kCFStringEncodingUTF8), outLaunchedRef, NULL);
-		CFRelease(path);
+		UInt8 launchedPath[4096];
+
+		if (CFURLGetFileSystemRepresentation(launchedUrl, TRUE, launchedPath, sizeof(launchedPath)))
+			status = FSPathMakeRef(launchedPath, outLaunchedRef, NULL);
+		else
+			status = fnfErr;
 	}
-	
-	CFRelease(launchedUrl);
+
+	if (launchedUrl)
+		CFRelease(launchedUrl);
 	return status;
 }
 
@@ -138,3 +188,94 @@ LSOpenFromURLSpec(
 {
 }
 */
+
+OSStatus LSOpenFromRefSpec(const LSLaunchFSRefSpec *inLaunchSpec, FSRef *outLaunchedRef)
+{
+	if (!inLaunchSpec)
+		return paramErr;
+
+	CFURLRef appURL = NULL;
+	if (inLaunchSpec->appRef != NULL)
+	{
+		char path[4096];
+		OSStatus status = FSRefMakePath(inLaunchSpec->appRef, (UInt8*) path, sizeof(path) - 1);
+		if (status != noErr)
+			return status;
+
+		CFStringRef urlStr = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+		if (!urlStr)
+			return coreFoundationUnknownErr;
+		appURL = CFURLCreateWithFileSystemPath(NULL, urlStr, kCFURLPOSIXPathStyle, FALSE);
+		CFRelease(urlStr);
+	}
+
+	CFMutableArrayRef itemURLs = NULL;
+	if (inLaunchSpec->itemRefs != NULL && inLaunchSpec->numDocs > 0)
+	{
+		itemURLs = CFArrayCreateMutable(NULL, inLaunchSpec->numDocs, &kCFTypeArrayCallBacks);
+		for (ItemCount i = 0; i < inLaunchSpec->numDocs; ++i)
+		{
+			char path[4096];
+			OSStatus status = FSRefMakePath(&inLaunchSpec->itemRefs[i], (UInt8*) path, sizeof(path) - 1);
+			if (status == noErr)
+			{
+				CFStringRef urlStr = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+				if (urlStr)
+				{
+					CFURLRef docURL = CFURLCreateWithFileSystemPath(NULL, urlStr, kCFURLPOSIXPathStyle, FALSE);
+					CFRelease(urlStr);
+					if (docURL)
+					{
+						CFArrayAppendValue(itemURLs, docURL);
+						CFRelease(docURL);
+					}
+				}
+			}
+		}
+	}
+
+	if (!appURL && (!itemURLs || CFArrayGetCount(itemURLs) == 0))
+	{
+		if (itemURLs)
+			CFRelease(itemURLs);
+		return paramErr;
+	}
+
+	LSLaunchURLSpec urlSpec;
+	memset(&urlSpec, 0, sizeof(urlSpec));
+	urlSpec.appURL = appURL;
+	urlSpec.itemURLs = itemURLs;
+	urlSpec.passThruParams = inLaunchSpec->passThruParams;
+	urlSpec.launchFlags = inLaunchSpec->launchFlags;
+	urlSpec.asyncRefCon = inLaunchSpec->asyncRefCon;
+
+	CFURLRef launchedURL = NULL;
+	OSStatus status = LSOpenFromURLSpec(&urlSpec, &launchedURL);
+
+	if (appURL)
+		CFRelease(appURL);
+	if (itemURLs)
+		CFRelease(itemURLs);
+
+	if (status != noErr)
+		return status;
+
+	if (outLaunchedRef && launchedURL)
+	{
+		char path[4096];
+		CFStringRef pathStr = CFURLCopyFileSystemPath(launchedURL, kCFURLPOSIXPathStyle);
+		if (pathStr)
+		{
+			if (CFStringGetCString(pathStr, path, sizeof(path), kCFStringEncodingUTF8))
+			{
+				FSPathMakeRef((const UInt8*) path, outLaunchedRef, NULL);
+			}
+			CFRelease(pathStr);
+		}
+	}
+
+	if (launchedURL)
+		CFRelease(launchedURL);
+
+	return status;
+}

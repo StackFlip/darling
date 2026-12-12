@@ -18,6 +18,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "AudioConverterImpl.h"
+#include "PCMConverter.h"
 #include <CarbonCore/MacErrors.h>
 #include <algorithm>
 #include <stdexcept>
@@ -26,6 +27,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <iostream>
 #include <sstream>
 #include "stub.h"
+#include "../FFmpegAvailability.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -50,6 +52,121 @@ static void throwFFMPEGError(int errnum, const char* function)
 	throw std::runtime_error(ss.str());
 }
 
+// Finds the decoder specific information in an MPEG-4 ES descriptor (ISO/IEC 14496-1): an
+// ES_Descriptor holds a DecoderConfigDescriptor, which holds the DecoderSpecificInfo.
+static bool findDecoderSpecificInfo(const uint8_t* p, size_t size, const uint8_t** out, size_t* outSize)
+{
+	while (size >= 2)
+	{
+		const uint8_t tag = *p++;
+		size--;
+		size_t length = 0;
+		unsigned lengthBytes = 0;
+		uint8_t b;
+		do
+		{
+			if (!size || lengthBytes == 4)
+				return false;
+			b = *p++;
+			size--;
+			lengthBytes++;
+			length = (length << 7) | (b & 0x7f);
+		} while (b & 0x80);
+		if (length > size)
+			return false;
+
+		size_t skip = 0;
+		if (tag == 0x03) // ES_ID, flags, and what the flags announce
+		{
+			if (length < 3)
+				return false;
+			const uint8_t flags = p[2];
+			skip = 3;
+			if (flags & 0x80)
+				skip += 2;
+			if (flags & 0x40)
+			{
+				if (skip >= length)
+					return false;
+				skip += 1 + p[skip];
+			}
+			if (flags & 0x20)
+				skip += 2;
+		}
+		else if (tag == 0x04) // object type, stream type, buffer size, bit rates
+			skip = 13;
+		else if (tag == 0x05)
+		{
+			*out = p;
+			*outSize = length;
+			return true;
+		}
+		else
+		{
+			p += length;
+			size -= length;
+			continue;
+		}
+
+		if (skip > length)
+			return false;
+		if (findDecoderSpecificInfo(p + skip, length - skip, out, outSize))
+			return true;
+		p += length;
+		size -= length;
+	}
+	return false;
+}
+
+// Reduces the magic cookie of a compressed format to the configuration its FFmpeg decoder takes.
+// AAC cookies are ES descriptors (optionally preceded by the version and flags of the esds box)
+// around the AudioSpecificConfig; FLAC cookies are the "fLaC" marker and metadata blocks around the
+// STREAMINFO. Other cookies already are the codec's own configuration.
+static void unwrapMagicCookie(AudioFormatID format, const uint8_t*& data, size_t& size)
+{
+	switch (format)
+	{
+		case kAudioFormatMPEG4AAC:
+		case kAudioFormatMPEG4AAC_HE:
+		case kAudioFormatMPEG4AAC_LD:
+		case kAudioFormatMPEG4AAC_ELD:
+		case kAudioFormatMPEG4AAC_ELD_SBR:
+		case kAudioFormatMPEG4AAC_ELD_V2:
+		case kAudioFormatMPEG4AAC_HE_V2:
+		case kAudioFormatMPEG4AAC_Spatial:
+		{
+			const uint8_t* start = data;
+			size_t length = size;
+			if (length >= 4 && start[0] == 0 && start[1] == 0 && start[2] == 0 && start[3] == 0)
+			{
+				start += 4;
+				length -= 4;
+			}
+			if (length && start[0] == 0x03)
+			{
+				const uint8_t* info;
+				size_t infoSize;
+				if (findDecoderSpecificInfo(start, length, &info, &infoSize))
+				{
+					data = info;
+					size = infoSize;
+				}
+			}
+			break;
+		}
+		case kAudioFormatFLAC:
+			// "fLaC", a metadata block header (4 bytes), then the STREAMINFO block
+			if (size >= 8 + 34 && memcmp(data, "fLaC", 4) == 0)
+			{
+				data += 8;
+				size = 34;
+			}
+			break;
+		default:
+			break;
+	}
+}
+
 AudioConverter::AudioConverter(const AudioStreamBasicDescription* inSourceFormat, const AudioStreamBasicDescription* inDestinationFormat)
     : m_sourceFormat(*inSourceFormat), m_destinationFormat(*inDestinationFormat), m_decoder(nullptr), m_encoder(nullptr)
 {
@@ -60,7 +177,14 @@ AudioConverter::AudioConverter(const AudioStreamBasicDescription* inSourceFormat
 void AudioConverter::flush()
 {
 	TRACE();
-	avcodec_flush_buffers(m_decoder);
+	if (m_pcm)
+	{
+		m_pcm->reset();
+		return;
+	}
+
+	if (!m_decoderNeedsCookie)
+		avcodec_flush_buffers(m_decoder);
 	// Encoders without state of their own, like PCM, don't support this and complain about it
 	if (m_encoderInitialized && (m_encoder->codec->capabilities & AV_CODEC_CAP_ENCODER_FLUSH))
 		avcodec_flush_buffers(m_encoder);
@@ -90,6 +214,21 @@ OSStatus AudioConverter::create(const AudioStreamBasicDescription* inSourceForma
     if (!inSourceFormat || !inDestinationFormat)
         return paramErr;
 	
+	if (inSourceFormat->mFormatID == kAudioFormatLinearPCM && inDestinationFormat->mFormatID == kAudioFormatLinearPCM)
+	{
+		OSStatus status = PCMConverter::validate(inSourceFormat, inDestinationFormat);
+		if (status != noErr)
+			return status;
+
+		*out = new AudioConverter(inSourceFormat, inDestinationFormat);
+		(*out)->m_pcm = new PCMConverter(inSourceFormat, inDestinationFormat);
+		return noErr;
+	}
+
+	// Compressed formats are converted through FFmpeg
+	if (!ffmpegCodecsAvailable())
+		return kAudioConverterErr_FormatNotSupported;
+
 	// TODO: non-interleaved audio
 
 	const AVCodec *codecIn, *codecOut;
@@ -120,7 +259,9 @@ OSStatus AudioConverter::create(const AudioStreamBasicDescription* inSourceForma
 
 	(*out)->m_decoder = cIn = avcodec_alloc_context3(codecIn);
 	
-	if (inSourceFormat->mFormatID == kAudioFormatLinearPCM)
+	// Raw samples, and the MACE packets, have no header of their own to tell the decoder how many channels there are
+	if (inSourceFormat->mFormatID == kAudioFormatLinearPCM || inSourceFormat->mFormatID == kAudioFormatULaw || inSourceFormat->mFormatID == kAudioFormatALaw
+		|| inSourceFormat->mFormatID == kAudioFormatMACE3 || inSourceFormat->mFormatID == kAudioFormatMACE6)
 	{
 #warning "TODO: Remove deprecated 'channels' once we no longer support older distros" 
 #if LIBAVCODEC_VERSION_MAJOR >= 61
@@ -131,7 +272,15 @@ OSStatus AudioConverter::create(const AudioStreamBasicDescription* inSourceForma
 		cIn->sample_rate = inSourceFormat->mSampleRate;
 	}
 	
-	if (avcodec_open2((*out)->m_decoder, codecIn, nullptr) < 0)
+	// The decoder of Apple Lossless cannot open without the configuration of the stream, which a client
+	// sets as the magic cookie after creating the converter
+	const bool cookieRequired = inSourceFormat->mFormatID == kAudioFormatAppleLossless;
+
+	if (cookieRequired)
+	{
+		(*out)->m_decoderNeedsCookie = true;
+	}
+	else if (avcodec_open2((*out)->m_decoder, codecIn, nullptr) < 0)
 	{
 		delete *out;
         *out = nullptr;
@@ -227,6 +376,7 @@ void AudioConverter::allocateBuffers()
 AudioConverter::~AudioConverter()
 {
 	TRACE();
+	delete m_pcm;
 	if (m_decoder)
 		avcodec_free_context(&m_decoder);
 	if (m_encoder)
@@ -250,6 +400,9 @@ template <typename T> OSStatus setPropertyT(UInt32 inPropertyDataSize, T* localP
 
 OSStatus AudioConverter::setProperty(AudioConverterPropertyID inPropertyID, UInt32 inPropertyDataSize, const void *inPropertyData)
 {
+	if (m_pcm)
+		return m_pcm->setProperty(inPropertyID, inPropertyDataSize, inPropertyData);
+
 	switch (inPropertyID)
 	{
 		case kAudioConverterEncodeBitRate:
@@ -260,14 +413,26 @@ OSStatus AudioConverter::setProperty(AudioConverterPropertyID inPropertyID, UInt
 		{
 			// The decoder only reads this when opened, so it needs to be opened again
 			const AVCodec* codec = m_codecIn;
+			if (!codec)
+				return kAudioConverterErr_PropertyNotSupported;
 			AVCodecContext* decoder = avcodec_alloc_context3(codec);
 
 			if (!decoder)
 				return kAudioConverterErr_UnspecifiedError;
 
-			decoder->extradata = static_cast<uint8_t*>(av_mallocz(inPropertyDataSize + AV_INPUT_BUFFER_PADDING_SIZE));
-			decoder->extradata_size = inPropertyDataSize;
-			memcpy(decoder->extradata, inPropertyData, inPropertyDataSize);
+			// The cookie of a format is wrapped differently from the codec's own configuration
+			const uint8_t* config = static_cast<const uint8_t*>(inPropertyData);
+			size_t configSize = inPropertyDataSize;
+			unwrapMagicCookie(m_sourceFormat.mFormatID, config, configSize);
+
+			decoder->extradata = static_cast<uint8_t*>(av_mallocz(configSize + AV_INPUT_BUFFER_PADDING_SIZE));
+			if (!decoder->extradata)
+			{
+				avcodec_free_context(&decoder);
+				return kAudioConverterErr_UnspecifiedError;
+			}
+			decoder->extradata_size = configSize;
+			memcpy(decoder->extradata, config, configSize);
 
 			if (avcodec_open2(decoder, codec, nullptr) < 0)
 			{
@@ -277,6 +442,7 @@ OSStatus AudioConverter::setProperty(AudioConverterPropertyID inPropertyID, UInt
 
 			avcodec_free_context(&m_decoder);
 			m_decoder = decoder;
+			m_decoderNeedsCookie = false;
 			return noErr;
 		}
 		case kAudioConverterInputChannelLayout:
@@ -307,6 +473,9 @@ OSStatus AudioConverter::setProperty(AudioConverterPropertyID inPropertyID, UInt
 
 OSStatus AudioConverter::getPropertyInfo(AudioConverterPropertyID inPropertyID, UInt32 *outSize, Boolean *outWritable)
 {
+	if (m_pcm)
+		return m_pcm->getPropertyInfo(inPropertyID, outSize, outWritable);
+
 	STUB();
 	return unimpErr;
 }
@@ -325,6 +494,9 @@ template <typename T> OSStatus getPropertyT(UInt32 *ioPropertyDataSize, const T*
 
 OSStatus AudioConverter::getProperty(AudioConverterPropertyID inPropertyID, UInt32 *ioPropertyDataSize, void *outPropertyData)
 {
+	if (m_pcm)
+		return m_pcm->getProperty(inPropertyID, ioPropertyDataSize, outPropertyData);
+
 	switch (inPropertyID)
 	{
 		case kAudioConverterEncodeBitRate:
@@ -416,6 +588,13 @@ OSStatus AudioConverter::fillComplex(AudioConverterComplexInputDataProc dataProc
 	UInt32* ioOutputDataPacketSize, AudioBufferList *outOutputData, AudioStreamPacketDescription* outPacketDescription)
 {
 	AVFrame* srcaudio;
+	OSStatus inputStatus = noErr;
+
+	if (m_pcm)
+		return m_pcm->fillComplex(AudioConverterRef(this), dataProc, opaque, ioOutputDataPacketSize, outOutputData, outPacketDescription);
+
+	if (m_decoderNeedsCookie)
+		return kAudioConverterErr_UnspecifiedError;
 
 	if (ioOutputDataPacketSize && m_destinationFormat.mBytesPerPacket && outOutputData->mNumberBuffers == 1)
 	{
@@ -432,6 +611,15 @@ OSStatus AudioConverter::fillComplex(AudioConverterComplexInputDataProc dataProc
 	avcodec_get_frame_defaults(srcaudio);
 #endif
 	
+	// Signed 16-bit or float 32-bit, packed, interleaved: the form the resampler already produces (in the byte order of the
+	// library; big-endian output is that with the bytes of each sample swapped, as the big-endian PCM encoder does)
+	const bool directPCM = m_destinationFormat.mFormatID == kAudioFormatLinearPCM
+		&& !(m_destinationFormat.mFormatFlags & kAudioFormatFlagIsNonInterleaved)
+		&& (m_destinationFormat.mFormatFlags & kAudioFormatFlagIsPacked)
+		&& m_destinationFormat.mBytesPerFrame == m_destinationFormat.mChannelsPerFrame * m_destinationFormat.mBitsPerChannel / 8
+		&& ((m_destinationFormat.mBitsPerChannel == 16 && (m_destinationFormat.mFormatFlags & kAudioFormatFlagIsSignedInteger))
+			|| (m_destinationFormat.mBitsPerChannel == 32 && (m_destinationFormat.mFormatFlags & kAudioFormatFlagIsFloat)));
+
 	try
 	{
 		for (uint32_t i = 0; i < outOutputData->mNumberBuffers; i++)
@@ -462,6 +650,42 @@ OSStatus AudioConverter::fillComplex(AudioConverterComplexInputDataProc dataProc
 						av_packet_unref(&m_avpktOut);
 					}
 				}
+				else if (directPCM)
+				{
+					// Packed native-endian PCM needs no encoder, so decoded samples are handed out as they come
+					// instead of in blocks of ENCODER_FRAME_SAMPLES, and a client that streams (an input proc that
+					// has no data for now returns its own error) gets every sample decoded so far.
+					const size_t frameBytes = m_destinationFormat.mBytesPerFrame;
+					const size_t avail = m_audioFramePrebuf.size() / frameBytes * frameBytes;
+					const size_t room = (origSize - newSize) / frameBytes * frameBytes;
+
+					if (room == 0)
+						goto end;
+					if (avail > 0)
+					{
+						const size_t n = std::min(avail, room);
+						memcpy(((char*) outOutputData->mBuffers[i].mData) + newSize, m_audioFramePrebuf.data(), n);
+						if (m_destinationFormat.mFormatFlags & kAudioFormatFlagIsBigEndian)
+						{
+							const size_t sampleBytes = m_destinationFormat.mBitsPerChannel / 8;
+							char* p = ((char*) outOutputData->mBuffers[i].mData) + newSize;
+							for (size_t at = 0; at < n; at += sampleBytes)
+								std::reverse(p + at, p + at + sampleBytes);
+						}
+						m_audioFramePrebuf.consume(n);
+						newSize += n;
+					}
+					else if (m_inputEnded)
+						goto end;
+					else
+					{
+						inputStatus = feedDecoder(dataProc, opaque, srcaudio);
+						if (inputStatus != noErr)
+							goto end;
+						if (m_inputEnded)
+							drainDecoder();
+					}
+				}
 				else
 				{
 					while (!feedEncoder())
@@ -471,11 +695,13 @@ OSStatus AudioConverter::fillComplex(AudioConverterComplexInputDataProc dataProc
 							if (m_encoderDraining)
 								goto end;
 						}
-						else if (!feedDecoder(dataProc, opaque, srcaudio))
+						else
 						{
-							if (!m_inputEnded)
+							inputStatus = feedDecoder(dataProc, opaque, srcaudio);
+							if (inputStatus != noErr)
 								goto end;
-							drainDecoder();
+							if (m_inputEnded)
+								drainDecoder();
 						}
 					}
 				}
@@ -512,10 +738,10 @@ end:
 		return err;
 	}
 	
-	return noErr;
+	return inputStatus;
 }
 
-bool AudioConverter::feedDecoder(AudioConverterComplexInputDataProc dataProc, void* opaque, AVFrame* srcaudio)
+OSStatus AudioConverter::feedDecoder(AudioConverterComplexInputDataProc dataProc, void* opaque, AVFrame* srcaudio)
 {
 	int gotFrame, err;
 	
@@ -529,13 +755,13 @@ bool AudioConverter::feedDecoder(AudioConverterComplexInputDataProc dataProc, vo
 
 			// The documentation says that this may be a temporary condition
 			if (err != noErr)
-				return false;
+				return err;
 
 			if (!m_avpkt.size) // numDataPackets cannot be trusted
 			{
 				// A successful call without any data is the end of the stream
 				m_inputEnded = true;
-				return false;
+				return noErr;
 			}
 		}
 
@@ -597,7 +823,7 @@ bool AudioConverter::feedDecoder(AudioConverterComplexInputDataProc dataProc, vo
 	}
 	while (!gotFrame);
 
-	return true;
+	return noErr;
 }
 
 // Gets whatever the decoder was still holding back into the resampler
@@ -883,6 +1109,10 @@ enum AVCodecID AudioConverter::CACodecToAV(const AudioStreamBasicDescription* de
 		case kAudioFormatAC3:
 		case kAudioFormat60958AC3: // TODO: is this correct?
 			return AV_CODEC_ID_AC3;
+		case kAudioFormatEnhancedAC3:
+			return AV_CODEC_ID_EAC3;
+		case kAudioFormatOpus:
+			return AV_CODEC_ID_OPUS;
 		case kAudioFormatAppleIMA4:
 			return AV_CODEC_ID_ADPCM_IMA_DK4; // TODO: is this correct?
 		case kAudioFormatMPEG4AAC:

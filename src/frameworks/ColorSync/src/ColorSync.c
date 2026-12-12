@@ -287,33 +287,9 @@ void* ColorSyncNxMLUTGetTypeID(void)
     return NULL;
 }
 
-void* ColorSyncProfileContainsTag(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileContainsTag called");
-    return NULL;
-}
-
 void* ColorSyncProfileCopyASCIIDescriptionString(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileCopyASCIIDescriptionString called");
-    return NULL;
-}
-
-void* ColorSyncProfileCopyData(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCopyData called");
-    return NULL;
-}
-
-void* ColorSyncProfileCopyDescriptionString(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCopyDescriptionString called");
-    return NULL;
-}
-
-void* ColorSyncProfileCopyHeader(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCopyHeader called");
     return NULL;
 }
 
@@ -326,24 +302,6 @@ void* ColorSyncProfileCopyLocalizedDescriptionString(void)
 void* ColorSyncProfileCopyLocalizedStringDictionary(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileCopyLocalizedStringDictionary called");
-    return NULL;
-}
-
-void* ColorSyncProfileCopyTag(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCopyTag called");
-    return NULL;
-}
-
-void* ColorSyncProfileCopyTagSignatures(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCopyTagSignatures called");
-    return NULL;
-}
-
-void* ColorSyncProfileCreate(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCreate called");
     return NULL;
 }
 
@@ -371,12 +329,6 @@ void* ColorSyncProfileCreateMutable(void)
     return NULL;
 }
 
-void* ColorSyncProfileCreateMutableCopy(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCreateMutableCopy called");
-    return NULL;
-}
-
 void* ColorSyncProfileCreateSanitizedCopy(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileCreateSanitizedCopy called");
@@ -386,18 +338,6 @@ void* ColorSyncProfileCreateSanitizedCopy(void)
 void* ColorSyncProfileCreateWithDisplayID(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileCreateWithDisplayID called");
-    return NULL;
-}
-
-void* ColorSyncProfileCreateWithName(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCreateWithName called");
-    return NULL;
-}
-
-void* ColorSyncProfileCreateWithURL(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileCreateWithURL called");
     return NULL;
 }
 
@@ -431,24 +371,6 @@ void* ColorSyncProfileGetDisplayTransferFormulaFromVCGT(void)
     return NULL;
 }
 
-void* ColorSyncProfileGetMD5(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileGetMD5 called");
-    return NULL;
-}
-
-void* ColorSyncProfileGetTypeID(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileGetTypeID called");
-    return NULL;
-}
-
-void* ColorSyncProfileGetURL(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileGetURL called");
-    return NULL;
-}
-
 void* ColorSyncProfileInstall(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileInstall called");
@@ -476,12 +398,6 @@ void* ColorSyncProfileRemoveTag(void)
 void* ColorSyncProfileSetDescriptionTag(void)
 {
     if (verbose) puts("STUB: ColorSyncProfileSetDescriptionTag called");
-    return NULL;
-}
-
-void* ColorSyncProfileSetHeader(void)
-{
-    if (verbose) puts("STUB: ColorSyncProfileSetHeader called");
     return NULL;
 }
 
@@ -670,12 +586,74 @@ bool ColorSyncUnregisterDevice(CFStringRef class, CFUUIDRef uuid) {
     return 0;
 };
 
-// someone please check these and replace them with the correct values
-CFStringRef kColorSyncDeviceProfileURL       = CFSTR("ColorSyncDeviceProfileURL");
-CFStringRef kColorSyncDeviceModeDescriptions = CFSTR("ColorSyncDeviceModeDescriptions");
-CFStringRef kColorSyncDeviceDefaultProfileID = CFSTR("ColorSyncDeviceDefaultProfileID");
-CFStringRef kColorSyncDeviceDescriptions     = CFSTR("ColorSyncDeviceDescriptions");
-CFStringRef kColorSyncFactoryProfiles        = CFSTR("ColorSyncFactoryProfiles");
-CFStringRef kColorSyncDeviceUserScope        = CFSTR("ColorSyncDeviceUserScope");
-CFStringRef kColorSyncDeviceHostScope        = CFSTR("ColorSyncDeviceHostScope");
-CFStringRef kColorSyncPrinterDeviceClass     = CFSTR("ColorSyncPrinterDeviceClass");
+// Device-info dictionary keys and device classes.
+// Keys do not carry the "ColorSync" prefix; device classes are classic four-character OSType codes.
+CFStringRef kColorSyncDeviceProfileURL       = CFSTR("DeviceProfileURL");
+CFStringRef kColorSyncDeviceModeDescriptions = CFSTR("DeviceModeDescriptions");
+CFStringRef kColorSyncDeviceDefaultProfileID = CFSTR("DeviceDefaultProfileID");
+CFStringRef kColorSyncDeviceDescriptions     = CFSTR("DeviceDescriptions");
+CFStringRef kColorSyncFactoryProfiles        = CFSTR("FactoryProfiles");
+CFStringRef kColorSyncDeviceUserScope        = CFSTR("DeviceUserScope");
+CFStringRef kColorSyncDeviceHostScope        = CFSTR("DeviceHostScope");
+CFStringRef kColorSyncPrinterDeviceClass     = CFSTR("prtr");
+
+// Key of the per-mode custom-profile override map inside a device-info
+// dictionary. Despite the name it is a key, not the map itself: the value it
+// selects is a CFDictionary mapping a profile ID to a CFURL.
+CFStringRef kColorSyncCustomProfiles         = CFSTR("CustomProfiles");
+
+// Value, not a key: the ColorSync device class of a display, the classic
+// four-character code.
+CFStringRef kColorSyncDisplayDeviceClass     = CFSTR("mntr");
+
+void* ColorSyncProfileCreateWithURLAndOptions(void)
+{
+    return NULL;
+}
+
+void* ColorSyncProfileCopyFlexGTCInfo(void)
+{
+    return NULL;
+}
+
+void* ColorSyncProfileCreateFlexGTCLookupData(void)
+{
+    return NULL;
+}
+
+CFStringRef kColorSyncGenericGrayProfile        = CFSTR("com.apple.ColorSync.GenericGray");
+CFStringRef kColorSyncGenericRGBProfile         = CFSTR("com.apple.ColorSync.GenericRGB");
+CFStringRef kColorSyncGenericGrayGamma22Profile = CFSTR("com.apple.ColorSync.GenericGrayGamma2.2");
+CFStringRef kColorSyncGenericLabProfile         = CFSTR("com.apple.ColorSync.GenericLab");
+CFStringRef kColorSyncGenericXYZProfile         = CFSTR("com.apple.ColorSync.GenericXYZ");
+CFStringRef kColorSyncGenericCMYKProfile        = CFSTR("com.apple.ColorSync.GenericCMYK");
+CFStringRef kColorSyncSRGBProfile               = CFSTR("com.apple.ColorSync.sRGB");
+CFStringRef kColorSyncAdobeRGB1998Profile       = CFSTR("com.apple.ColorSync.AdobeRGB1998");
+CFStringRef kColorSyncITUR2020Profile           = CFSTR("com.apple.ColorSync.ITUR2020");
+
+CFStringRef kColorSyncProfileHeader      = CFSTR("com.apple.ColorSync.ProfileHeader");
+CFStringRef kColorSyncProfileDescription = CFSTR("com.apple.ColorSync.ProfileDescription");
+CFStringRef kColorSyncProfileURL         = CFSTR("com.apple.ColorSync.ProfileURL");
+CFStringRef kColorSyncProfileMD5Digest   = CFSTR("com.apple.ColorSync.ProfileMD5Digest");
+
+CFStringRef kColorSyncProfile                           = CFSTR("ColorSyncProfile");
+CFStringRef kColorSyncRenderingIntent                   = CFSTR("ColorSyncRenderingIntent");
+CFStringRef kColorSyncRenderingIntentUseProfileHeader   = CFSTR("ColorSyncRenderingIntentUseProfileHeader");
+CFStringRef kColorSyncRenderingIntentPerceptual         = CFSTR("ColorSyncRenderingIntentPerceptual");
+CFStringRef kColorSyncRenderingIntentRelative           = CFSTR("ColorSyncRenderingIntentRelative");
+CFStringRef kColorSyncRenderingIntentSaturation         = CFSTR("ColorSyncRenderingIntentSaturation");
+CFStringRef kColorSyncRenderingIntentAbsolute           = CFSTR("ColorSyncRenderingIntentAbsolute");
+CFStringRef kColorSyncTransformTag                      = CFSTR("ColorSyncTransformTag");
+CFStringRef kColorSyncTransformDeviceToPCS              = CFSTR("ColorSyncTransformDeviceToPCS");
+CFStringRef kColorSyncTransformPCSToPCS                 = CFSTR("ColorSyncTransformPCSToPCS");
+CFStringRef kColorSyncTransformPCSToDevice              = CFSTR("ColorSyncTransformPCSToDevice");
+CFStringRef kColorSyncTransformGamutCheck               = CFSTR("ColorSyncTransformGamutCheck");
+CFStringRef kColorSyncTransformSimplifiedConversionData = CFSTR("com.apple.cmm.SimplifiedConversion");
+CFStringRef kColorSyncConversion3DLut                   = CFSTR("com.apple.cmm.3D-LUT");
+CFStringRef kColorSyncConversionGridPoints              = CFSTR("com.apple.cmm.GridPointCount");
+CFStringRef kColorSyncBlackPointCompensation            = CFSTR("ColorSyncBlackPointCompensation");
+CFStringRef kColorSyncExtendedRange                     = CFSTR("com.apple.cmm.ExtendedRange");
+CFStringRef kColorSyncDoNotSubstituteProfiles           = CFSTR("com.apple.cmm.DoNotSubstituteProfiles");
+CFStringRef kColorSyncWaitForCacheReply                 = CFSTR("com.apple.ColorSync.WaitForCacheReply");
+CFStringRef kColorSyncGainMapBaselineHeadroom           = CFSTR("com.apple.ColorSync.GainMapBaselineHeadroom");
+CFStringRef kColorSyncMonoGainMapParams                 = CFSTR("com.apple.ColorSync.MonoGainMapParams");

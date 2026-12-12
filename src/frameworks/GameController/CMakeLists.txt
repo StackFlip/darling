@@ -19,6 +19,7 @@ add_framework(GameController
 
     SOURCES
         src/GameController.m
+        src/GCHaptics.m
         src/_GCCControllerHIDServiceInfo.m
         src/_GCControllerManager.m
         src/GCControllerElement.m
@@ -27,6 +28,7 @@ add_framework(GameController
         src/GCControllerAxisInput.m
         src/_GCControllerAxisInput.m
         src/_GCControllerAxisButtonInput.m
+        src/GCControllerNotifications.m
         src/GCControllerDirectionPad.m
         src/_GCControllerDirectionPad.m
         src/GCGamepad.m
@@ -35,10 +37,28 @@ add_framework(GameController
         src/_GCGamepad.m
         src/GCExtendedGamepad.m
         src/_GCExtendedGamepad.m
+        src/GCXboxGamepad.m
+        src/GCDualShockGamepad.m
+        src/GCDualSenseGamepad.m
+        src/GCKeyboard.m
+        src/GCKeys.m
+        src/GCInputNames.m
+        src/GCElementSpecs.m
+        src/GCTypes.m
+        src/GCDeviceCursor.m
+        src/GCControllerTouchpad.m
+        src/GCDualSenseAdaptiveTrigger.m
+        src/GCDirectionalGamepad.m
+        src/GCDeviceLight.m
+        src/GCDeviceBattery.m
+        src/GCProductCategories.m
         src/GCControllerSFDelegate.m
         src/GCControllerMBDelegate.m
         src/GCControllerCBDelegate.m
         src/GCController.m
+        src/GCColor.m
+        src/GCMouse.m
+        src/GCPhysicalInputProfile.m
         src/GCEventViewController.m
         src/_GCController.m
         src/GCGamepadSnapshot.m
@@ -57,4 +77,6 @@ add_framework(GameController
         system
         objc
         Foundation
+        IOKit
+        AppKit
 )

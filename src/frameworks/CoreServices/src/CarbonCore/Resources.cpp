@@ -18,8 +18,21 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include <CarbonCore/Resources.h>
+#include <sys/xattr.h>
+#include <CoreServices/FileManager.h>
+#include <CoreFoundation/CFString.h>
+#include <CoreFoundation/CFBundle.h>
+#include <CoreFoundation/CFURL.h>
+#include <climits>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string>
 #include <unordered_map>
 #include <mutex>
+#include <atomic>
 #include <limits>
 #include <set>
 #include <algorithm>
@@ -35,6 +48,13 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 static std::unordered_map<ResFileRefNum, Resources*> g_resources;
 static std::mutex g_resourcesLock;
 
+// The resource chain: the open files the lookups search, topmost first. A file that is open but not in the chain
+// (after DetachResourceFile) stays in g_resources only.
+static std::vector<ResFileRefNum> g_chain;
+// The application's own resource file (see ensureAppResourceFile), the anchor of the application-relative locations of
+// InsertResourceFile.
+static ResFileRefNum g_appResFile = kResFileNotOpened;
+
 static Resources* g_currentResources = nullptr;
 static ResFileRefNum g_currentResFile = kResFileNotOpened;
 static ResFileRefNum g_nextRefNum = 1;
@@ -43,22 +63,119 @@ static OSErr g_lastError = noErr;
 
 static void clearCaches();
 
+// The files of the chain in chain order, for the searches that cover the whole chain.
+static std::vector<std::pair<ResFileRefNum, Resources*>> chainSnapshot()
+{
+	std::vector<std::pair<ResFileRefNum, Resources*>> rv;
+
+	rv.reserve(g_chain.size());
+	for (ResFileRefNum refNum : g_chain)
+	{
+		auto it = g_resources.find(refNum);
+		if (it != g_resources.end())
+			rv.emplace_back(refNum, it->second);
+	}
+	return rv;
+}
+
+// The resource file of an application bundle: the Resource Manager has it open, and current, from the start (an
+// application does not open its own 'name.rsrc' of the Resources directory). It is named after the executable, or
+// after the bundle's name. Opened when the first call that reads resources is made; a program that is not in a
+// bundle, or whose bundle has no such file, starts with no resource file open.
+static std::mutex g_appResourceFileLock;
+static std::atomic<bool> g_appResourceFileDone;
+static thread_local bool g_openingAppResourceFile;
+
+static void openAppResourceFile()
+{
+	CFBundleRef main = CFBundleGetMainBundle();
+	CFURLRef directory = main ? CFBundleCopyResourcesDirectoryURL(main) : nullptr;
+
+	if (!directory)
+		return;
+
+	static const CFStringRef keys[] = { CFSTR("CFBundleExecutable"), CFSTR("CFBundleName") };
+
+	for (CFStringRef key : keys)
+	{
+		CFTypeRef value = CFBundleGetValueForInfoDictionaryKey(main, key);
+
+		if (!value || CFGetTypeID(value) != CFStringGetTypeID() || CFStringGetLength((CFStringRef) value) == 0)
+			continue;
+
+		CFStringRef fileName = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("%@.rsrc"), value);
+		CFURLRef url = CFURLCreateCopyAppendingPathComponent(nullptr, directory, fileName, false);
+		char path[PATH_MAX];
+		FSRef ref;
+		struct stat st;
+		bool opened = false;
+
+		if (url && CFURLGetFileSystemRepresentation(url, true, (UInt8*) path, sizeof(path)) && stat(path, &st) == 0 &&
+			S_ISREG(st.st_mode) && FSPathMakeRef((const UInt8*) path, &ref, nullptr) == noErr)
+		{
+			// 'name.rsrc' keeps its resources in the data fork
+			HFSUniStr255 dataFork;
+			FSGetDataForkName(&dataFork);
+			ResFileRefNum refNum = kResFileNotOpened;
+
+			if (FSOpenResourceFile(&ref, dataFork.length, dataFork.unicode, fsRdPerm, &refNum) == noErr)
+			{
+				{
+					std::unique_lock<std::mutex> l(g_resourcesLock);
+					g_appResFile = refNum;
+				}
+				UseResFile(refNum);
+				opened = true;
+			}
+		}
+		if (url)
+			CFRelease(url);
+		CFRelease(fileName);
+		if (opened)
+			break;
+	}
+	CFRelease(directory);
+}
+
+static void ensureAppResourceFile()
+{
+	// (the opening itself uses the calls that come here)
+	if (g_appResourceFileDone || g_openingAppResourceFile)
+		return;
+
+	std::unique_lock<std::mutex> l(g_appResourceFileLock);
+
+	if (!g_appResourceFileDone)
+	{
+		g_openingAppResourceFile = true;
+		openAppResourceFile();
+		g_openingAppResourceFile = false;
+		g_appResourceFileDone = true;
+	}
+}
+
+// Like FSpOpenResFile, opens the resource fork (data-fork resource files are opened with
+// FSOpenResourceFile and the data fork name), makes the file the current resource file and
+// leaves the result in ResError().
 ResFileRefNum FSOpenResFile(const FSRef* ref, SInt8 permissions)
 {
 	HFSUniStr255 forkName;
-	FSGetDataForkName(&forkName);
+	FSGetResourceForkName(&forkName);
 
 	ResFileRefNum refNum;
 	OSErr err = FSOpenResourceFile(ref, forkName.length, forkName.unicode, permissions, &refNum);
 
+	g_lastError = err;
 	if (err != noErr)
 		return kResFileNotOpened;
+	UseResFile(refNum);
 	return refNum;
 }
 
 // Should return eofErr if given fork doesn't exist / is empty
 OSErr FSOpenResourceFile(const FSRef* ref, UniCharCount forkNameLength, const UniChar* forkName, SInt8 permissions, ResFileRefNum* refNum)
 {
+	ensureAppResourceFile();
 	bool resourceFork = false;
 
 	if (forkNameLength != 0)
@@ -90,6 +207,8 @@ OSErr FSOpenResourceFile(const FSRef* ref, UniCharCount forkNameLength, const Un
 		}
 
 		g_resources.insert(std::make_pair(g_nextRefNum, r));
+		// A newly opened file goes on top of the chain
+		g_chain.insert(g_chain.begin(), g_nextRefNum);
 		*refNum = g_nextRefNum;
 		g_nextRefNum++;
 		clearCaches();
@@ -103,13 +222,162 @@ OSErr FSOpenResourceFile(const FSRef* ref, UniCharCount forkNameLength, const Un
 	}
 }
 
+OSErr FSOpenResourceFileMapped(const FSRef* ref, UniCharCount forkNameLength, const UniChar* forkName, void** mappedData, ResFileRefNum* refNum)
+{
+	if (mappedData)
+		*mappedData = nullptr;
+
+	OSErr err = FSOpenResourceFile(ref, forkNameLength, forkName, fsRdPerm, refNum);
+	if (err == noErr)
+		UseResFile(*refNum);
+	return err;
+}
+
+// Mapped resource-fork SPI. Forks are not mapped here, so these report no resources.
+OSErr RMNewMappedRefFromMappedFork(const void* forkData, UInt64 forkSize, RMMappedFileRef* mappedRef)
+{
+	if (mappedRef)
+		*mappedRef = nullptr;
+	return unimpErr;
+}
+
+ResourceCount RMGetResourceCount(RMMappedFileRef mappedRef, ResType type)
+{
+	return 0;
+}
+
+void* RMGetIndexedResource(RMMappedFileRef mappedRef, ResType type, ResourceIndex index, void** resourceData, ResID* resourceID, StringPtr resourceName)
+{
+	if (resourceData)
+		*resourceData = nullptr;
+	return nullptr;
+}
+
+UInt64 RMGetResourceSize(void* resource)
+{
+	return 0;
+}
+
+void RMDisposeMappedFileRef(RMMappedFileRef mappedRef)
+{
+}
+
 OSErr ResError(void)
 {
 	return g_lastError;
 }
 
+// The ResErr low-memory global as a setter (Carbon's LowMem.h spelling, as LMSetMemErr is for MemErr): what ResError reports
+// next, for code that stores the global itself.
+void LMSetResErr(SInt16 value)
+{
+	g_lastError = value;
+}
+
+// Creates an empty file named `name` in `parentDir` (its resource fork starts out empty);
+// the result is reported through ResError().
+void FSCreateResFile(const FSRef* parentDir, UniCharCount nameLength, const UniChar* name,
+	FSCatalogInfoBitmap whichInfo, const FSCatalogInfo* catalogInfo, FSRef* newRef, FSSpecPtr newSpec)
+{
+	uint8_t parentPath[PATH_MAX];
+
+	if (!parentDir || !name || nameLength == 0 || nameLength > 255)
+	{
+		g_lastError = paramErr;
+		return;
+	}
+	if (FSRefMakePath(parentDir, parentPath, sizeof(parentPath)) != noErr)
+	{
+		g_lastError = dirNFErr;
+		return;
+	}
+
+	CFStringRef nameString = CFStringCreateWithCharacters(nullptr, name, nameLength);
+	char nameUTF8[PATH_MAX];
+	Boolean converted = nameString && CFStringGetFileSystemRepresentation(nameString, nameUTF8, sizeof(nameUTF8));
+	if (nameString)
+		CFRelease(nameString);
+	if (!converted)
+	{
+		g_lastError = bdNamErr;
+		return;
+	}
+
+	// The name is a single path component: a '/' in a File Manager name is stored as ':'.
+	for (char* p = nameUTF8; *p; p++)
+	{
+		if (*p == '/')
+			*p = ':';
+	}
+	// QUIRK: "." is reported as errFSBadForkName and ".." as bdNamErr.
+	// Not documented. Evidence: black-box observation on macOS 27.0.1 (tier 2),
+	// vd-upstream/mac-probes/v122-rescreate-probe.c.
+	// Test: tests/src/file_manager_create_res_file.c
+	if (strcmp(nameUTF8, ".") == 0)
+	{
+		g_lastError = errFSBadForkName;
+		return;
+	}
+	if (strcmp(nameUTF8, "..") == 0)
+	{
+		g_lastError = bdNamErr;
+		return;
+	}
+
+	std::string path = std::string((const char*) parentPath) + "/" + nameUTF8;
+	mode_t mode = 0644;
+	if (catalogInfo && (whichInfo & kFSCatInfoPermissions))
+		mode = catalogInfo->permissions.mode & 07777;
+
+	int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, mode);
+	if (fd < 0)
+	{
+		switch (errno)
+		{
+			case EEXIST: g_lastError = dupFNErr; break;
+			case ENOENT:
+			case ENOTDIR: g_lastError = dirNFErr; break;
+			case EACCES:
+			case EPERM: g_lastError = permErr; break;
+			case ENAMETOOLONG: g_lastError = bdNamErr; break;
+			default: g_lastError = ioErr; break;
+		}
+		return;
+	}
+	if (catalogInfo && (whichInfo & kFSCatInfoPermissions))
+		::fchmod(fd, mode); // not reduced by the umask, like FSSetCatalogInfo
+	::close(fd);
+
+	if (newRef)
+		FSPathMakeRef((const uint8_t*) path.c_str(), newRef, nullptr);
+	if (newSpec)
+		memset(newSpec, 0, sizeof(*newSpec)); // FSSpecs aren't supported; don't leave it uninitialized
+	g_lastError = noErr;
+}
+
+ResFileRefNum HomeResFile(Handle resource)
+{
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	if (resource)
+	{
+		for (auto const& [refNum, resources] : g_resources)
+		{
+			if (resources->dataByHandle(resource))
+			{
+				g_lastError = noErr;
+				return refNum;
+			}
+		}
+	}
+
+	g_lastError = resNotFound;
+	return kResFileNotOpened;
+}
+
 ResFileRefNum CurResFile(void)
 {
+	ensureAppResourceFile();
 	return g_currentResFile;
 }
 
@@ -135,6 +403,153 @@ void UseResFile(ResFileRefNum ref)
 		g_lastError = resFNotFound;
 }
 
+// Resource chain management (Resource Manager reference: GetTopResourceFile, GetNextResourceFile, InsertResourceFile,
+// DetachResourceFile, FSResourceFileAlreadyOpen).
+
+OSErr GetTopResourceFile(ResFileRefNum* refNum)
+{
+	ensureAppResourceFile();
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	if (!refNum)
+		return paramErr;
+	// The result is 0 ("no file") when there is none, which callers that do not look at the error rely on to end a
+	// walk of the chain.
+	if (g_chain.empty())
+	{
+		*refNum = 0;
+		return resFNotFound;
+	}
+	*refNum = g_chain.front();
+	return noErr;
+}
+
+OSErr GetNextResourceFile(ResFileRefNum curRefNum, ResFileRefNum* nextRefNum)
+{
+	ensureAppResourceFile();
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	if (!nextRefNum)
+		return paramErr;
+
+	auto it = std::find(g_chain.begin(), g_chain.end(), curRefNum);
+
+	if (it == g_chain.end())
+	{
+		*nextRefNum = 0;
+		return resFNotFound;
+	}
+	// The end of the chain is a success that reports no file
+	*nextRefNum = (++it == g_chain.end()) ? 0 : *it;
+	return noErr;
+}
+
+OSErr InsertResourceFile(ResFileRefNum refNum, RsrcChainLocation where)
+{
+	ensureAppResourceFile();
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	if (g_resources.find(refNum) == g_resources.end())
+		return resFNotFound;
+
+	// QUIRK: kRsrcChainBelowSystemMap is refused with paramErr, like any other unknown location (the constant is
+	// documented but not accepted). The file the call was made for stays where it was; the original also drops the
+	// file from the Resource Manager on this error, which is not reproduced.
+	// Not documented. Evidence: black-box observation on Mac OS X 10.14.4 (i386, x86_64) and macOS 26.7.3 (tier 2).
+	// Test: tests/src/carboncore_resource_chain.c (InsertResourceFile with kRsrcChainBelowSystemMap)
+	if (where != kRsrcChainBelowApplicationMap && where != kRsrcChainAboveApplicationMap && where != kRsrcChainAboveAllMaps)
+		return paramErr;
+
+	if (where != kRsrcChainAboveAllMaps)
+	{
+		if (refNum == g_appResFile)
+			return noErr;
+
+		// The locations relative to the application's resource map need that map in the chain
+		if (std::find(g_chain.begin(), g_chain.end(), g_appResFile) == g_chain.end())
+			return resFNotFound;
+	}
+
+	// Moving a file already in the chain removes it first
+	g_chain.erase(std::remove(g_chain.begin(), g_chain.end(), refNum), g_chain.end());
+
+	auto app = std::find(g_chain.begin(), g_chain.end(), g_appResFile);
+
+	switch (where)
+	{
+		case kRsrcChainAboveAllMaps:
+			g_chain.insert(g_chain.begin(), refNum);
+			break;
+		case kRsrcChainAboveApplicationMap:
+			g_chain.insert(app, refNum);
+			break;
+		case kRsrcChainBelowApplicationMap:
+			g_chain.insert(app + 1, refNum);
+			break;
+	}
+	clearCaches();
+	return noErr;
+}
+
+OSErr DetachResourceFile(ResFileRefNum refNum)
+{
+	ensureAppResourceFile();
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+	auto it = std::find(g_chain.begin(), g_chain.end(), refNum);
+
+	// QUIRK: a file that is not in the chain (a detached one included) gives resFNotFound, not the resNotFound that
+	// the reference names.
+	// Not documented. Evidence: black-box observation on Mac OS X 10.14.4 (i386, x86_64) and macOS 26.7.3 (tier 2).
+	// Test: tests/src/carboncore_resource_chain.c (DetachResourceFile of a detached file)
+	if (it == g_chain.end())
+		return resFNotFound;
+
+	g_chain.erase(it);
+	clearCaches();
+	return noErr;
+}
+
+Boolean FSResourceFileAlreadyOpen(const FSRef* resourceFileRef, Boolean* inChain, ResFileRefNum* refNum)
+{
+	ensureAppResourceFile();
+
+	char path[4096];
+
+	if (inChain)
+		*inChain = false;
+	if (refNum)
+		*refNum = kResFileNotOpened;
+	if (!resourceFileRef || FSRefMakePath(resourceFileRef, (UInt8*) path, sizeof(path) - 1) != noErr)
+		return false;
+
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	// A file in the chain wins over a detached instance of the same file
+	for (ResFileRefNum candidate : g_chain)
+	{
+		auto it = g_resources.find(candidate);
+
+		if (it != g_resources.end() && it->second->file() == path)
+		{
+			if (inChain)
+				*inChain = true;
+			if (refNum)
+				*refNum = candidate;
+			return true;
+		}
+	}
+	for (auto const& [candidate, resources] : g_resources)
+	{
+		if (resources->file() == path)
+		{
+			if (refNum)
+				*refNum = candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
 void CloseResFile(ResFileRefNum refNum)
 {
 	std::unique_lock<std::mutex> l(g_resourcesLock);
@@ -150,6 +565,9 @@ void CloseResFile(ResFileRefNum refNum)
 	{
 		delete it->second;
 		g_resources.erase(it);
+		g_chain.erase(std::remove(g_chain.begin(), g_chain.end(), refNum), g_chain.end());
+		if (g_appResFile == refNum)
+			g_appResFile = kResFileNotOpened;
 		g_lastError = noErr;
 		clearCaches();
 	}
@@ -164,7 +582,7 @@ static std::set<ResType>& allTypes()
 
 	if (resTypes.empty())
 	{
-		for (auto const& [refNum, resources] : g_resources)
+		for (auto const& [refNum, resources] : chainSnapshot())
 		{
 			for (auto const& [type, data] : resources->data())
 				resTypes.insert(type);
@@ -176,6 +594,7 @@ static std::set<ResType>& allTypes()
 
 ResourceCount CountTypes(void)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	std::set<ResType>& resTypes = allTypes();
 
@@ -184,6 +603,7 @@ ResourceCount CountTypes(void)
 
 ResourceCount Count1Types(void)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 
 	if (!g_currentResources)
@@ -212,6 +632,104 @@ static Resources::ResourceData* findResourceDataByHandle(Handle res, Resources**
 	g_lastError = resNotFound;
 	return nullptr;
 }
+
+// The size the resource has in the file it is read from, which a change made since it was loaded does not
+// touch. -1 when the handle is not a resource.
+long GetResourceSizeOnDisk(Handle res)
+{
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+	auto data = findResourceDataByHandle(res);
+	if (!data)
+		return -1;
+	g_lastError = noErr;
+	return (long) data->dataBacking.size();
+}
+
+#if !__LP64__
+// The 32-bit calls that name a file by specification, or by directory ID and name. They give the result in
+// ResError().
+ResFileRefNum FSpOpenResFile(const FSSpec* spec, SInt8 permission)
+{
+	FSRef ref;
+	if (!spec)
+	{
+		g_lastError = paramErr;
+		return kResFileNotOpened;
+	}
+	OSStatus err = FSpMakeFSRef(spec, &ref);
+	if (err != noErr)
+	{
+		g_lastError = (OSErr) err;
+		return kResFileNotOpened;
+	}
+	return FSOpenResFile(&ref, permission);
+}
+
+ResFileRefNum HOpenResFile(FSVolumeRefNum vRefNum, SInt32 dirID, ConstStr255Param fileName, SInt8 permission)
+{
+	FSSpec spec;
+	OSErr err = FSMakeFSSpec(vRefNum, dirID, fileName, &spec);
+	if (err != noErr)
+	{
+		g_lastError = err;
+		return kResFileNotOpened;
+	}
+	return FSpOpenResFile(&spec, permission);
+}
+
+
+// Makes the file when it is not there, with the creator and file type, and gives it the resource fork of a
+// resource file without resources (the 256 byte header and the 30 byte map of no types) so that it opens.
+void FSpCreateResFile(const FSSpec* spec, OSType creator, OSType fileType, ScriptCode scriptTag)
+{
+	FSRef ref;
+	char path[PATH_MAX];
+	if (!spec)
+	{
+		g_lastError = paramErr;
+		return;
+	}
+	OSStatus err = FSpMakeFSRef(spec, &ref);
+	if (err == fnfErr)
+		err = FSpCreate(spec, creator, fileType, scriptTag);
+	if (err == noErr)
+		err = FSpMakeFSRef(spec, &ref);
+	if (err == noErr)
+		err = FSRefMakePath(&ref, (UInt8*) path, sizeof(path));
+	if (err == noErr && getxattr(path, "com.apple.ResourceFork", NULL, 0, 0, 0) < 0)
+	{
+		uint8_t fork[286];
+		memset(fork, 0, sizeof(fork));
+		// header: offset of the data (256), offset of the map (256), length of the data (0), length of the map (30)
+		fork[2] = 1;
+		fork[6] = 1;
+		fork[15] = 30;
+		// the map: a copy of the header, then the next map, the file reference and the attributes (all 0), the
+		// offset of the type list (28) and of the name list (30) from the start of the map, and the count of
+		// types less one (-1)
+		memcpy(fork + 256, fork, 16);
+		fork[281] = 28;
+		fork[283] = 30;
+		fork[284] = fork[285] = 0xFF;
+		if (setxattr(path, "com.apple.ResourceFork", fork, sizeof(fork), 0, 0) != 0)
+			err = ioErr;
+	}
+	g_lastError = (OSErr) err;
+}
+
+void HCreateResFile(FSVolumeRefNum vRefNum, SInt32 dirID, ConstStr255Param fileName)
+{
+	FSSpec spec;
+	OSErr err = FSMakeFSSpec(vRefNum, dirID, fileName, &spec);
+	if (err != noErr && err != fnfErr)
+	{
+		g_lastError = err;
+		return;
+	}
+	FSpCreateResFile(&spec, 0x3F3F3F3F, 0x3F3F3F3F, 0);
+}
+
+#endif
 
 ResAttributes GetResAttrs(Handle res)
 {
@@ -356,7 +874,8 @@ static std::vector<Resources::ResourceData*>& resourcesOfType(ResType type)
 
 	if (resourcesOfTypeCacheType != type)
 	{
-		for (auto const& [refNum, resources] : g_resources)
+		rv.clear();
+		for (auto const& [refNum, resources] : chainSnapshot())
 		{
 			auto it = resources->data().find(type);
 			if (it == resources->data().end())
@@ -379,7 +898,8 @@ static std::unordered_map<ResID,Resources::ResourceData*>& resourcesOfTypeMap(Re
 
 	if (resourcesOfTypeMapCacheType != type)
 	{
-		for (auto const& [refNum, resources] : g_resources)
+		rv.clear();
+		for (auto const& [refNum, resources] : chainSnapshot())
 		{
 			auto it = resources->data().find(type);
 			if (it == resources->data().end())
@@ -400,9 +920,10 @@ static std::unordered_map<std::string,Resources::ResourceData*>& resourcesOfType
 {
 	std::unordered_map<std::string,Resources::ResourceData*>& rv = resourcesOfTypeNameMapCache;
 
-	if (resourcesOfTypeMapCacheType != type)
+	if (resourcesOfTypeNameMapCacheType != type)
 	{
-		for (auto const& [refNum, resources] : g_resources)
+		rv.clear();
+		for (auto const& [refNum, resources] : chainSnapshot())
 		{
 			auto it = resources->data().find(type);
 			if (it == resources->data().end())
@@ -417,8 +938,73 @@ static std::unordered_map<std::string,Resources::ResourceData*>& resourcesOfType
 	return rv;
 }
 
+// The way the Resource Manager compares resource names. In Mac OS X it is exact: the documentation of GetNamedResource says that
+// the names are case-sensitive, and that was observed on macOS 10.14.4 and 26.7.3 (an exact name finds the resource, the same
+// name in other case or without its accent does not; tier 2, tests/src/carboncore_named_resource_case.c).
+// The Resource Manager of Mac OS 7 to 9, which classic programs were written for, ignored case and kept the diacritical marks
+// apart (Inside Macintosh: More Macintosh Toolbox, "Resource Manager": "When comparing resource names, the Resource Manager ignores
+// case (but does not ignore diacritical marks)"; Inside Macintosh Volume I, p. I-119). A classic program is told by the launcher of
+// classic programs (LaunchCFMApp), through __ResourceManagerUseClassicNames, and its calls then find a name that differs only in
+// case when no name is the exact one. The exact name always wins, so a program that has both names is not affected.
+static std::atomic<bool> g_classicNames { false };
+
+extern "C" void __ResourceManagerUseClassicNames(Boolean on)
+{
+	g_classicNames = on;
+}
+
+// The Mac Roman letter, in upper case, that a character stands for: the ASCII letters, and the letters of the Latin alphabets
+// that Mac Roman has in both cases.
+static unsigned char macRomanUpper(unsigned char c)
+{
+	static const unsigned char pairs[][2] = {
+		{ 0x8A, 0x80 }, { 0x8C, 0x81 }, { 0x8D, 0x82 }, { 0x8E, 0x83 }, { 0x96, 0x84 }, { 0x9A, 0x85 }, { 0x9F, 0x86 },
+		{ 0x87, 0xE7 }, { 0x88, 0xCB }, { 0x89, 0xE5 }, { 0x8B, 0xCC }, { 0x8F, 0xE9 }, { 0x90, 0xE6 }, { 0x91, 0xE8 },
+		{ 0x92, 0xEA }, { 0x93, 0xED }, { 0x94, 0xEB }, { 0x95, 0xEC }, { 0x97, 0xEE }, { 0x98, 0xF1 }, { 0x99, 0xEF },
+		{ 0x9B, 0xCD }, { 0x9C, 0xF2 }, { 0x9D, 0xF4 }, { 0x9E, 0xF3 }, { 0xBE, 0xAE }, { 0xBF, 0xAF }, { 0xCF, 0xCE },
+		{ 0xD8, 0xD9 }
+	};
+
+	if (c >= 'a' && c <= 'z')
+		return c - 'a' + 'A';
+	for (auto const& p : pairs)
+	{
+		if (p[0] == c)
+			return p[1];
+	}
+	return c;
+}
+
+static bool namesEqualIgnoringCase(const std::string& a, const std::string& b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (size_t i = 0; i < a.size(); i++)
+	{
+		if (macRomanUpper((unsigned char) a[i]) != macRomanUpper((unsigned char) b[i]))
+			return false;
+	}
+	return true;
+}
+
+// The entry of a map of resource names for a name: the exact one, or for a classic program one that differs only in case.
+template <class Map> static typename Map::const_iterator findResourceName(const Map& names, const std::string& name)
+{
+	auto it = names.find(name);
+
+	if (it != names.end() || !g_classicNames)
+		return it;
+	for (it = names.begin(); it != names.end(); ++it)
+	{
+		if (namesEqualIgnoringCase(it->first, name))
+			break;
+	}
+	return it;
+}
+
 ResourceCount CountResources(ResType type)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	auto& allRes = resourcesOfType(type);
 
@@ -427,6 +1013,7 @@ ResourceCount CountResources(ResType type)
 
 ResourceCount Count1Resources(ResType type)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	
 	if (!g_currentResources)
@@ -446,6 +1033,7 @@ ResourceCount Count1Resources(ResType type)
 
 Handle GetIndResource(ResType type, ResourceIndex index)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	auto& allRes = resourcesOfType(type);
 
@@ -460,6 +1048,7 @@ Handle GetIndResource(ResType type, ResourceIndex index)
 
 Handle Get1IndResource(ResType type, ResourceIndex index)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 
 	if (!g_currentResources)
@@ -488,6 +1077,7 @@ Handle Get1IndResource(ResType type, ResourceIndex index)
 
 Handle GetResource(ResType type, ResID resId)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	auto& allRes = resourcesOfTypeMap(type);
 
@@ -503,6 +1093,7 @@ Handle GetResource(ResType type, ResID resId)
 
 Handle Get1Resource(ResType type, ResID resId)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 
 	if (!g_currentResources)
@@ -530,11 +1121,12 @@ Handle Get1Resource(ResType type, ResID resId)
 
 Handle GetNamedResource(ResType type, ConstStr255Param name)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	auto& allRes = resourcesOfTypeNameMap(type);
 
 	std::string cname((char*) &name[1], name[0]);
-	auto it = allRes.find(cname);
+	auto it = findResourceName(allRes, cname);
 	if (it == allRes.end())
 	{
 		g_lastError = resNotFound;
@@ -547,6 +1139,7 @@ Handle GetNamedResource(ResType type, ConstStr255Param name)
 
 Handle Get1NamedResource(ResType type, ConstStr255Param name)
 {
+	ensureAppResourceFile();
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 
 	if (!g_currentResources)
@@ -563,7 +1156,7 @@ Handle Get1NamedResource(ResType type, ConstStr255Param name)
 	}
 
 	std::string cname((char*) &name[1], name[0]);
-	auto it = itType->second.nameMap.find(cname);
+	auto it = findResourceName(itType->second.nameMap, cname);
 	if (it == itType->second.nameMap.end())
 	{
 		g_lastError = resNotFound;
@@ -613,7 +1206,10 @@ void ChangedResource(Handle res)
 
 void SetResourceSize(Handle res, long size)
 {
-	SetHandleSize(res, size);
+	if (res && !*res)
+		ReallocateHandle(res, size);
+	else
+		SetHandleSize(res, size);
 }
 
 static void clearCaches()
@@ -658,6 +1254,21 @@ void UpdateResFile(ResFileRefNum refNum)
 	it->second->save();
 }
 
+// Reads the resource into its handle when the handle is empty: after SetResLoad(false) made the handle, or after the caller
+// emptied it with EmptyHandle(). A handle that already holds its data is left alone. ResError() is noErr for a resource
+// handle and resNotFound for any other handle (never a resource, detached, or NULL).
+void LoadResource(Handle res)
+{
+	std::unique_lock<std::mutex> l(g_resourcesLock);
+
+	Resources::ResourceData* rd = findResourceDataByHandle(res);
+	if (!rd)
+		return; // g_lastError is resNotFound
+
+	rd->load();
+	g_lastError = noErr;
+}
+
 void DetachResource(Handle res)
 {
 	std::unique_lock<std::mutex> l(g_resourcesLock);
@@ -700,6 +1311,23 @@ void SetResLoad(Boolean load)
 	Resources::setCreateHandles(load);
 }
 
+// The ResLoad low-memory global as a function (Carbon's LowMem.h spelling): true when GetResource reads the data, false
+// after SetResLoad(false), when it hands out an empty handle.
+Boolean LMGetResLoad(void)
+{
+	return Resources::createHandles();
+}
+
+void LMSetResLoad(Boolean value)
+{
+	SetResLoad(value);
+}
+
+SInt16 LMGetSysMap(void)
+{
+	return kSystemResFile;
+}
+
 void AddResource(Handle data, ResType type, ResID resId, ConstStr255Param name)
 {
 	std::unique_lock<std::mutex> l(g_resourcesLock);
@@ -725,6 +1353,9 @@ void AddResource(Handle data, ResType type, ResID resId, ConstStr255Param name)
 
 	std::string cname((char*) &name[1], name[0]);
 	g_currentResources->add(type, resId, cname.c_str(), data);
+	// The Resource Manager reports a successful call in ResError, which the failure of an earlier one (a GetResource that found
+	// nothing) must not leave behind.
+	g_lastError = noErr;
 }
 
 void ReadPartialResource(Handle res, long offset, void* buffer, long count)
@@ -778,7 +1409,7 @@ ResID UniqueID(ResType type)
 	std::unique_lock<std::mutex> l(g_resourcesLock);
 	std::set<ResID> allIds;
 
-	for (auto const& [refNum, resources] : g_resources)
+	for (auto const& [refNum, resources] : chainSnapshot())
 	{
 		auto it = resources->data().find(type);
 		if (it == resources->data().end())

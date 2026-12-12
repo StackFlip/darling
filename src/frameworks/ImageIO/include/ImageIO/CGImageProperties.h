@@ -6,6 +6,9 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 
+#ifndef _IMAGEIO_CGIMAGEPROPERTIES_H_
+#define _IMAGEIO_CGIMAGEPROPERTIES_H_
+
 #include <ImageIO/ImageIOBase.h>
 #include <CoreFoundation/CoreFoundation.h>
 
@@ -15,11 +18,102 @@ IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPixelHeight;
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPixelWidth;
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyOrientation;
 
+// Values stored under kCGImagePropertyOrientation (EXIF/TIFF orientation).
+typedef CF_ENUM(uint32_t, CGImagePropertyOrientation) {
+    kCGImagePropertyOrientationUp = 1,
+    kCGImagePropertyOrientationUpMirrored = 2,
+    kCGImagePropertyOrientationDown = 3,
+    kCGImagePropertyOrientationDownMirrored = 4,
+    kCGImagePropertyOrientationLeftMirrored = 5,
+    kCGImagePropertyOrientationRight = 6,
+    kCGImagePropertyOrientationRightMirrored = 7,
+    kCGImagePropertyOrientationLeft = 8,
+};
+
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFDictionary;
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifDictionary;
 
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFXResolution;
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFYResolution;
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFOrientation;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFResolutionUnit;
 
 IMAGEIO_EXTERN const CFStringRef kCGImagePropertyHasAlpha;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPNGAuthor;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPNGDescription;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPNGDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPNGXPixelsPerMeter;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPNGYPixelsPerMeter;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFVersion;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFXDensity;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFYDensity;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFDensityUnit;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyJFIFIsProgressive;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFDelayTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyWebPDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFLoopCount;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFUnclampedDelayTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFHasGlobalColorMap;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGIFImageColorMap;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCKeywords;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyAPNGDelayTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyAPNGLoopCount;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyAPNGUnclampedDelayTime;
+
+IMAGEIO_EXTERN const CFStringRef kCGImageMetadataNamespaceExif;
+IMAGEIO_EXTERN const CFStringRef kCGImageMetadataPrefixExif;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyWidth;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyHeight;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyDepth;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyPixelFormat;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyColorModel;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyColorModelRGB;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyColorModelGray;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyColorModelCMYK;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGPSDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGPSLatitude;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGPSLatitudeRef;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGPSLongitude;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyGPSLongitudeRef;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifDateTimeOriginal;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifOffsetTimeOriginal;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifUserComment;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifPixelXDimension;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifPixelYDimension;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyHEICSDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyHEICSDelayTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyHEICSUnclampedDelayTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCCity;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCCredit;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCSubLocation;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCExtDigitalSourceType;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCExtLocationGPSAltitude;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCExtLocationGPSLatitude;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCExtLocationGPSLongitude;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFArtist;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFCopyright;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFDocumentName;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFImageDescription;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyMakerAppleDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifDateTimeDigitized;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCDateCreated;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyIPTCDigitalCreationDate;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyRawDictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFDateTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifExposureTime;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyExifISOSpeedRatings;
+
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTGADictionary;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTGACompression;
+IMAGEIO_EXTERN const CFStringRef kCGImagePropertyTIFFCompression;
+
+#endif /* _IMAGEIO_CGIMAGEPROPERTIES_H_ */

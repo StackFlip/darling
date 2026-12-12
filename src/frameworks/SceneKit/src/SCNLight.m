@@ -18,17 +18,56 @@
 */
 
 #import <SceneKit/SCNLight.h>
+#import <SceneKit/SceneKit.h>
+#import <AppKit/NSColor.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SCNLight
 
+@synthesize type = _type;
+@synthesize name = _name;
+@synthesize color = _color;
+@synthesize intensity = _intensity;
+@synthesize temperature = _temperature;
+@synthesize castsShadow = _castsShadow;
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _type = [SCNLightTypeOmni copy];
+        _color = [[NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:1] retain];
+        _intensity = 1000;
+        _temperature = 6500;
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    [_type release];
+    [_name release];
+    [_color release];
+    [super dealloc];
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

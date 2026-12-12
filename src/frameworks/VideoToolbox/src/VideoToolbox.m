@@ -30,12 +30,19 @@ const CFStringRef kVTCompressionPropertyKey_MaxKeyFrameInterval = CFSTR("MaxKeyF
 const CFStringRef kVTCompressionPropertyKey_ProfileLevel = CFSTR("ProfileLevel");
 const CFStringRef kVTCompressionPropertyKey_RealTime = CFSTR("RealTime");
 const CFStringRef kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder = CFSTR("UsingHardwareAcceleratedVideoEncoder");
-const CFStringRef kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder = CFSTR("UsingHardwareAcceleratedVideoDecoder");
-const CFStringRef kVTEncodeFrameOptionKey_ForceKeyFrame = CFSTR("ForceKeyFrame");
-const CFStringRef kVTProfileLevel_H264_Baseline_AutoLevel = CFSTR("AutoLevel");
-const CFStringRef kVTProfileLevel_H264_Main_AutoLevel = CFSTR("AutoLevel");
-const CFStringRef kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder = CFSTR("EnableHardwareAcceleratedVideoDecoder");
-const CFStringRef kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder = CFSTR("RequireHardwareAcceleratedVideoDecoder");
+const CFStringRef kVTEncodeFrameOptionKey_ForceKeyFrame = CFSTR("EncoderForceKeyframe");
+const CFStringRef kVTEncodeFrameOptionKey_BaseFrameQP = CFSTR("BaseFrameQP");
+const CFStringRef kVTCompressionPropertyKey_EncoderID = CFSTR("EncoderID");
+const CFStringRef kVTProfileLevel_HEVC_Main_AutoLevel = CFSTR("HEVC_Main_AutoLevel");
+const CFStringRef kVTProfileLevel_HEVC_Main10_AutoLevel = CFSTR("HEVC_Main10_AutoLevel");
+const CFStringRef kVTCompressionPropertyKey_MasteringDisplayColorVolume = CFSTR("MasteringDisplayColorVolume");
+const CFStringRef kVTCompressionPropertyKey_ConstantBitRate = CFSTR("ConstantBitRate");
+const CFStringRef kVTCompressionPropertyKey_SpatialAdaptiveQPLevel = CFSTR("SpatialAdaptiveQPLevel");
+const CFStringRef kVTCompressionPropertyKey_ContentLightLevelInfo = CFSTR("ContentLightLevelInfo");
+const CFStringRef kVTProfileLevel_H264_Baseline_AutoLevel = CFSTR("H264_Baseline_AutoLevel");
+const CFStringRef kVTProfileLevel_H264_Main_AutoLevel = CFSTR("H264_Main_AutoLevel");
+const CFStringRef kVTVideoEncoderList_CodecType = CFSTR("CodecType");
+const CFStringRef kVTVideoEncoderList_EncoderName = CFSTR("EncoderName");
 const CFStringRef kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder = CFSTR("EnableHardwareAcceleratedVideoEncoder");
 const CFStringRef kVTPixelTransferPropertyKey_RealTime = CFSTR("RealTime");
 
@@ -130,12 +137,6 @@ void* VTCompressionSessionBeginPass(void)
     return NULL;
 }
 
-void* VTCompressionSessionCompleteFrames(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionCompleteFrames called");
-    return NULL;
-}
-
 void* VTCompressionSessionCopyProperty(void)
 {
     if (verbose) puts("STUB: VTCompressionSessionCopyProperty called");
@@ -154,57 +155,15 @@ void* VTCompressionSessionCopySupportedPropertyDictionary(void)
     return NULL;
 }
 
-void* VTCompressionSessionCreate(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionCreate called");
-    return NULL;
-}
-
-void* VTCompressionSessionEncodeFrame(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionEncodeFrame called");
-    return NULL;
-}
-
-void* VTCompressionSessionEncodeFrameWithOutputHandler(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionEncodeFrameWithOutputHandler called");
-    return NULL;
-}
-
 void* VTCompressionSessionEndPass(void)
 {
     if (verbose) puts("STUB: VTCompressionSessionEndPass called");
     return NULL;
 }
 
-void* VTCompressionSessionGetPixelBufferPool(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionGetPixelBufferPool called");
-    return NULL;
-}
-
 void* VTCompressionSessionGetTimeRangesForNextPass(void)
 {
     if (verbose) puts("STUB: VTCompressionSessionGetTimeRangesForNextPass called");
-    return NULL;
-}
-
-void* VTCompressionSessionGetTypeID(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionGetTypeID called");
-    return NULL;
-}
-
-void* VTCompressionSessionInvalidate(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionInvalidate called");
-    return NULL;
-}
-
-void* VTCompressionSessionPrepareToEncodeFrames(void)
-{
-    if (verbose) puts("STUB: VTCompressionSessionPrepareToEncodeFrames called");
     return NULL;
 }
 
@@ -268,12 +227,6 @@ void* VTCopyTemporalFilterList(void)
     return NULL;
 }
 
-void* VTCopyVideoEncoderList(void)
-{
-    if (verbose) puts("STUB: VTCopyVideoEncoderList called");
-    return NULL;
-}
-
 void* VTCreateCGImageFromCVPixelBuffer(void)
 {
     if (verbose) puts("STUB: VTCreateCGImageFromCVPixelBuffer called");
@@ -334,107 +287,6 @@ void* VTDecoderSessionTrace(void)
     return NULL;
 }
 
-void* VTDecompressionSessionCanAcceptFormatDescription(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCanAcceptFormatDescription called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCopyBlackPixelBuffer(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCopyBlackPixelBuffer called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCopyProperty(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCopyProperty called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCopySerializableProperties(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCopySerializableProperties called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCopySupportedPropertyDictionary(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCopySupportedPropertyDictionary called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCreate(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCreate called");
-    return NULL;
-}
-
-void* VTDecompressionSessionCreateWithOptions(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionCreateWithOptions called");
-    return NULL;
-}
-
-void* VTDecompressionSessionDecodeFrame(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionDecodeFrame called");
-    return NULL;
-}
-
-void* VTDecompressionSessionDecodeFrameWithOutputHandler(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionDecodeFrameWithOutputHandler called");
-    return NULL;
-}
-
-void* VTDecompressionSessionFinishDelayedFrames(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionFinishDelayedFrames called");
-    return NULL;
-}
-
-void* VTDecompressionSessionGetMinAndMaxOutputPresentationTimeStampOfFramesBeingDecoded(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionGetMinAndMaxOutputPresentationTimeStampOfFramesBeingDecoded called");
-    return NULL;
-}
-
-void* VTDecompressionSessionGetMinOutputPresentationTimeStampOfFramesBeingDecoded(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionGetMinOutputPresentationTimeStampOfFramesBeingDecoded called");
-    return NULL;
-}
-
-void* VTDecompressionSessionGetTypeID(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionGetTypeID called");
-    return NULL;
-}
-
-void* VTDecompressionSessionInvalidate(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionInvalidate called");
-    return NULL;
-}
-
-void* VTDecompressionSessionSetProperties(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionSetProperties called");
-    return NULL;
-}
-
-void* VTDecompressionSessionSetProperty(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionSetProperty called");
-    return NULL;
-}
-
-void* VTDecompressionSessionWaitForAsynchronousFrames(void)
-{
-    if (verbose) puts("STUB: VTDecompressionSessionWaitForAsynchronousFrames called");
-    return NULL;
-}
 
 void* VTDistributedCompressionGetSegmentRanges(void)
 {
@@ -682,12 +534,6 @@ void* VTImageRotationSessionTransferSubImage(void)
     return NULL;
 }
 
-void* VTIsHardwareDecodeSupported(void)
-{
-    if (verbose) puts("STUB: VTIsHardwareDecodeSupported called");
-    return NULL;
-}
-
 void* VTIsMetalDeviceExternal(void)
 {
     if (verbose) puts("STUB: VTIsMetalDeviceExternal called");
@@ -922,27 +768,9 @@ void* VTPixelTransferSessionCopySupportedPropertyDictionary(void)
     return NULL;
 }
 
-void* VTPixelTransferSessionCreate(void)
-{
-    if (verbose) puts("STUB: VTPixelTransferSessionCreate called");
-    return NULL;
-}
-
 void* VTPixelTransferSessionCreateScalingParameters(void)
 {
     if (verbose) puts("STUB: VTPixelTransferSessionCreateScalingParameters called");
-    return NULL;
-}
-
-void* VTPixelTransferSessionGetTypeID(void)
-{
-    if (verbose) puts("STUB: VTPixelTransferSessionGetTypeID called");
-    return NULL;
-}
-
-void* VTPixelTransferSessionInvalidate(void)
-{
-    if (verbose) puts("STUB: VTPixelTransferSessionInvalidate called");
     return NULL;
 }
 
@@ -955,12 +783,6 @@ void* VTPixelTransferSessionSetProperties(void)
 void* VTPixelTransferSessionSetProperty(void)
 {
     if (verbose) puts("STUB: VTPixelTransferSessionSetProperty called");
-    return NULL;
-}
-
-void* VTPixelTransferSessionTransferImage(void)
-{
-    if (verbose) puts("STUB: VTPixelTransferSessionTransferImage called");
     return NULL;
 }
 
@@ -1028,6 +850,13 @@ void* VTPreprocessingSessionSetProperty(void)
 {
     if (verbose) puts("STUB: VTPreprocessingSessionSetProperty called");
     return NULL;
+}
+
+// No supplemental decoders exist in this implementation, so there is nothing
+// to register.
+void VTRegisterSupplementalVideoDecoderIfAvailable(CMVideoCodecType codecType)
+{
+    (void) codecType;
 }
 
 void* VTRegisterGVAPixelTransferCapability(void)
@@ -1132,21 +961,9 @@ void* VTSelectAndCreateVideoEncoderInstance(void)
     return NULL;
 }
 
-void* VTSessionCopyProperty(void)
-{
-    if (verbose) puts("STUB: VTSessionCopyProperty called");
-    return NULL;
-}
-
 void* VTSessionCopySerializableProperties(void)
 {
     if (verbose) puts("STUB: VTSessionCopySerializableProperties called");
-    return NULL;
-}
-
-void* VTSessionCopySupportedPropertyDictionary(void)
-{
-    if (verbose) puts("STUB: VTSessionCopySupportedPropertyDictionary called");
     return NULL;
 }
 
@@ -1159,18 +976,6 @@ void* VTSessionGetCallbacksWithTypeID(void)
 void* VTSessionRegisterCallbacksForTypeID(void)
 {
     if (verbose) puts("STUB: VTSessionRegisterCallbacksForTypeID called");
-    return NULL;
-}
-
-void* VTSessionSetProperties(void)
-{
-    if (verbose) puts("STUB: VTSessionSetProperties called");
-    return NULL;
-}
-
-void* VTSessionSetProperty(void)
-{
-    if (verbose) puts("STUB: VTSessionSetProperty called");
     return NULL;
 }
 

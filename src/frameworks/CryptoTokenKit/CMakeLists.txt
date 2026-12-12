@@ -28,10 +28,16 @@ add_framework(CryptoTokenKit
 
 	SOURCES
 		src/ctkclient.c
+		src/ctkatr.c
 		src/ctkclient_test.c
+		src/ctkcodec.c
 		src/ctkloginhelper.c
+		src/TKSmartCardATR.m
+		src/TKTLVRecord.m
+		src/TKTokenWatcher.m
 
 	DEPENDENCIES
 		system
 		CoreFoundation
+		Foundation
 )

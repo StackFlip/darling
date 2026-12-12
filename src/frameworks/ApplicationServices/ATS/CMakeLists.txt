@@ -20,8 +20,17 @@ add_framework(ATS
 
     SOURCES
     	src/ATS.c
+    	src/ATSFonts.c
+    	src/ATSUI.c
 
     DEPENDENCIES
 	CoreFoundation
+	CoreGraphics
+	CoreText
+	QD
         system
 )
+
+if (DARLING_PPC)
+	darling_ppc_framework(ATS PARENT ApplicationServices SOURCES src/ATS.c src/ATSFonts.c src/ATSUI.c LIBRARIES CoreFoundation CoreGraphics CoreText QD)
+endif ()

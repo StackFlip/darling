@@ -17,18 +17,33 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#import <UserNotifications/UNNotificationIcon.h>
+#import <Foundation/Foundation.h>
+
+// A private class; the SDK's headers do not declare it.
+@interface UNNotificationIcon : NSObject
+@end
+#import <darling-stub-forwarding.h>
 
 @implementation UNNotificationIcon
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

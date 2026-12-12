@@ -18,15 +18,29 @@
 */
 
 #import <AVFoundation/AVAssetTrackSegment.h>
+#import <darling-stub-forwarding.h>
 
 @implementation AVAssetTrackSegment
 
+- (CMTimeMapping)timeMapping { return _timeMapping; }
+
+// A segment with no source media has no valid source start.
+- (BOOL)isEmpty { return !CMTIME_IS_VALID(_timeMapping.source.start); }
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation {
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

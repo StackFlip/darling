@@ -83,13 +83,43 @@ reexport(CoreServices SearchKit ${SearchKit_BUILD})
 reexport(CoreServices SharedFileList ${SharedFileList_BUILD})
 reexport(CoreServices OSServices ${OSServices_BUILD})
 
-if (TARGET_ARM64)
-set_property(TARGET CoreServices APPEND_STRING PROPERTY
-  LINK_FLAGS " -Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport_arm64.exp")
-else ()
-set_property(TARGET CoreServices APPEND_STRING PROPERTY
-  LINK_FLAGS " -Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport.exp")
+# The umbrella's ppc slice re-exports the frameworks under it that have a ppc slice
+if (DARLING_PPC)
+	set(cf_ppc_mirror_dir "${CMAKE_BINARY_DIR}/src/external/corefoundation/ppc-mirror")
+	darling_ppc_library(CoreServices
+		SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/constants.m"
+		COMPILE_DEPENDS "${cf_ppc_mirror_dir}/corefoundation.stamp"
+		INCLUDE_DIRECTORIES "${cf_ppc_mirror_dir}/corefoundation" "${cf_ppc_mirror_dir}/corefoundation/include"
+		COMPILE_OPTIONS -fconstant-cfstrings
+		OUTPUT_NAME CoreServices
+		INSTALL_NAME /System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices
+		COMPATIBILITY_VERSION ${DYLIB_COMPAT_VERSION}
+		CURRENT_VERSION ${DYLIB_CURRENT_VERSION}
+		REEXPORT CoreFoundation CFNetwork CarbonCore AE LaunchServices OSServices DictionaryServices Metadata SearchKit
+		LIBRARIES system)
+	add_dependencies(CoreServices_ppc cf_ppc_mirror)
+	darling_ppc_merge(CoreServices CoreServices)
 endif ()
 
-install(FILES SystemVersion.plist DESTINATION "libexec/darling/System/Library/CoreServices")
-install(FILES SystemVersionCompat.plist DESTINATION "libexec/darling/System/Library/CoreServices")
+# The arm64 slice reexports its own list of symbols
+darling_archs(coreservices_intel_archs FAMILY x86)
+darling_archs(coreservices_arm_archs FAMILY arm)
+darling_xarch_flags(coreservices_intel_reexports ARCHS ${coreservices_intel_archs}
+  OPTIONS "-Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport.exp")
+darling_xarch_flags(coreservices_arm_reexports ARCHS ${coreservices_arm_archs}
+  OPTIONS "-Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport_arm64.exp")
+set_property(TARGET CoreServices APPEND_STRING PROPERTY
+  LINK_FLAGS " ${coreservices_intel_reexports} ${coreservices_arm_reexports}")
+
+# The release comes from the emulated kernel (libsystem_kernel), so that
+# SystemVersion.plist, sw_vers and kern.osproductversion always agree.
+get_property(DARLING_OS_PRODUCT_VERSION GLOBAL PROPERTY DARLING_OS_PRODUCT_VERSION)
+get_property(DARLING_OS_BUILD_VERSION GLOBAL PROPERTY DARLING_OS_BUILD_VERSION)
+if (NOT DARLING_OS_PRODUCT_VERSION OR NOT DARLING_OS_BUILD_VERSION)
+	message(FATAL_ERROR "libsystem_kernel did not publish the emulated macOS version")
+endif ()
+configure_file(SystemVersion.plist.in SystemVersion.plist @ONLY)
+configure_file(SystemVersionCompat.plist.in SystemVersionCompat.plist @ONLY)
+
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/SystemVersion.plist DESTINATION "libexec/darling/System/Library/CoreServices")
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/SystemVersionCompat.plist DESTINATION "libexec/darling/System/Library/CoreServices")

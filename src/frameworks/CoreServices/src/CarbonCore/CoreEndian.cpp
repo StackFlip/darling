@@ -62,7 +62,7 @@ template <> int64_t bswap(int64_t value)
 	return __builtin_bswap64(value);
 }
 
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__)
 template <> long bswap(long value)
 {
 	return __builtin_bswap32(value);
@@ -305,7 +305,10 @@ OSStatus CoreEndianFlipData(uint32_t dataDomain, uint32_t dataType, int16_t id, 
 	
 	if (it == g_flippers.end())
 		return handlerNotFoundErr;
-	
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	// A flipper turns data between the byte order of the machine and big endian, which is no change on a big-endian machine
+	return noErr;
+#endif
 	return it->second.first(dataDomain, dataType, id, data, length, isNative, it->second.second);
 }
 

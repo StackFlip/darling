@@ -21,6 +21,216 @@
 #ifndef _QuickTime_H_
 #define _QuickTime_H_
 
+#include <MacTypes.h>
+#include <QuickTime/ImageCompression.h>
+#if !__LP64__
+#include <CarbonCore/Files.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Movie Toolbox functions implemented by Darling. Movies are in-memory
+ * objects of one process-wide, non-reentrant environment. Apple declares the
+ * long parameters and results below as 32 bits on i386; SInt32 keeps that
+ * width on x86_64. */
+typedef struct MovieType **Movie;
+
+#if !__LP64__
+typedef struct PointerDataRefRecord {
+    void *data;
+    Size dataLength;
+} PointerDataRefRecord;
+
+typedef PointerDataRefRecord *PointerDataRefPtr;
+
+enum { movieInDataForkResID = -1 };
+
+OSErr NewMovieFromFile(Movie *theMovie, short resRefNum,
+                      short *resId, Str255 resName,
+                      short newMovieFlags,
+                      Boolean *dataRefWasChanged);
+
+enum { PointerDataHandlerSubType = 0x70747220 };
+
+typedef struct TrackType **Track;
+typedef struct MediaType **Media;
+
+SInt32 GetMovieTrackCount(Movie movie);
+Track GetMovieIndTrack(Movie movie, SInt32 index);
+Media GetTrackMedia(Track track);
+TimeScale GetMediaTimeScale(Media media);
+SInt32 GetMediaSampleCount(Media media);
+
+/* Media time is expressed in the media's own time scale. */
+TimeValue GetMediaDuration(Media media);
+
+void SampleNumToMediaTime(Media media, long logicalSampleNum,
+                          TimeValue *sampleTime,
+                          TimeValue *sampleDuration);
+
+void MediaTimeToSampleNum(Media media, TimeValue time,
+                          long *sampleNum,
+                          TimeValue *sampleTime,
+                          TimeValue *sampleDuration);
+
+enum {
+    nextTimeMediaSample = 1,
+    nextTimeMediaEdit = 2,
+    nextTimeTrackEdit = 4,
+    nextTimeSyncSample = 8,
+    nextTimeEdgeOK = 0x4000,
+    nextTimeIgnoreActiveSegment = 0x8000
+};
+
+void GetMediaNextInterestingTime(Media media,
+                                 short interestingTimeFlags,
+                                 TimeValue time, Fixed rate,
+                                 TimeValue *interestingTime,
+                                 TimeValue *interestingDuration);
+
+
+#pragma pack(push, 2)
+typedef struct SampleDescription {
+    SInt32 descSize;
+    OSType dataFormat;
+    SInt32 resvd1;
+    SInt16 resvd2;
+    SInt16 dataRefIndex;
+} SampleDescription;
+
+typedef SampleDescription *SampleDescriptionPtr;
+typedef SampleDescription **SampleDescriptionHandle;
+
+typedef struct SoundDescription {
+    SInt32 descSize;
+    OSType dataFormat;
+    SInt32 resvd1;
+    SInt16 resvd2;
+    SInt16 dataRefIndex;
+    SInt16 version;
+    SInt16 revlevel;
+    SInt32 vendor;
+    SInt16 numChannels;
+    SInt16 sampleSize;
+    SInt16 compressionID;
+    SInt16 packetSize;
+    UInt32 sampleRate;
+} SoundDescription;
+#pragma pack(pop)
+
+typedef SoundDescription *SoundDescriptionPtr;
+typedef SoundDescription **SoundDescriptionHandle;
+
+OSErr GetMediaSample(Media media, Handle dataOut,
+                     SInt32 maxSizeToGrow, SInt32 *size,
+                     TimeValue time, TimeValue *sampleTime,
+                     TimeValue *durationPerSample,
+                     SampleDescriptionHandle sampleDescriptionH,
+                     SInt32 *sampleDescriptionIndex,
+                     SInt32 maxNumberOfSamples,
+                     SInt32 *numberOfSamples, SInt16 *sampleFlags);
+
+void GetMediaSampleDescription(Media media, SInt32 index,
+                               SampleDescriptionHandle descH);
+
+SInt32 GetMediaSampleDescriptionCount(Media media);
+
+/* Media types and characteristics, and GetMovieIndTrackType flags. */
+enum {
+    SoundMediaType = 0x736f756e,           /* 'soun' */
+    VideoMediaType = 0x76696465,           /* 'vide' */
+    AudioMediaCharacteristic = 0x65617273, /* 'ears' */
+    VisualMediaCharacteristic = 0x65796573 /* 'eyes' */
+};
+
+enum {
+    movieTrackMediaType = 1 << 0,
+    movieTrackCharacteristic = 1 << 1,
+    movieTrackEnabledOnly = 1 << 2
+};
+
+Track GetMovieIndTrackType(Movie theMovie, SInt32 index, OSType trackType,
+                           SInt32 flags);
+
+/* Reports the media type and the handler identity recorded in the movie. */
+void GetMediaHandlerDescription(Media theMedia, OSType *mediaType,
+                                Str255 creatorName,
+                                OSType *creatorManufacturer);
+
+/* Returns a new handle with the extension's contents, which the caller
+ * disposes of. */
+OSErr GetSoundDescriptionExtension(SoundDescriptionHandle desc,
+                                   Handle *extension, OSType idType);
+
+/* Creating and saving movies: single-fork files, sound tracks with
+ * uncompressed 16-bit samples, media placed whole in its track. */
+enum {
+    MovieFileType = 0x4d6f6f56,            /* 'MooV' */
+    newMovieActive = 1 << 0
+};
+
+enum {
+    createMovieFileDeleteCurFile = -2147483647 - 1, /* 1 << 31 */
+    createMovieFileDontCreateMovie = 1 << 30,
+    createMovieFileDontOpenFile = 1 << 29,
+    createMovieFileDontCreateResFile = 1 << 28
+};
+
+OSErr CreateMovieFile(const FSSpec *fileSpec, OSType creator,
+                      ScriptCode scriptTag, SInt32 createMovieFileFlags,
+                      short *resRefNum, Movie *newmovie);
+void GetMovieBox(Movie movie, Rect *boxRect);
+Track NewMovieTrack(Movie theMovie, Fixed width, Fixed height,
+                    short trackVolume);
+Media NewTrackMedia(Track theTrack, OSType mediaType, TimeScale timeScale,
+                    Handle dataRef, OSType dataRefType);
+OSErr BeginMediaEdits(Media theMedia);
+OSErr EndMediaEdits(Media theMedia);
+OSErr AddMediaSample(Media theMedia, Handle dataIn, SInt32 inOffset,
+                     UInt32 size, TimeValue durationPerSample,
+                     SampleDescriptionHandle sampleDescriptionH,
+                     SInt32 numberOfSamples, short sampleFlags,
+                     TimeValue *sampleTime);
+OSErr InsertMediaIntoTrack(Track theTrack, TimeValue trackStart,
+                           TimeValue mediaTime, TimeValue mediaDuration,
+                           Fixed mediaRate);
+OSErr AddMovieResource(Movie theMovie, short resRefNum, short *resId,
+                       ConstStr255Param resName);
+OSErr UpdateMovieResource(Movie theMovie, short resRefNum, short resId,
+                          ConstStr255Param resName);
+
+
+/* Read-only pointer references; metadata and supported PCM. */
+OSErr NewMovieFromDataRef(Movie *m, short flags, short *id,
+                          Handle dataRef, OSType dataRefType);
+#endif
+
+OSErr EnterMovies(void);
+void ExitMovies(void);
+OSErr GetMoviesError(void);
+/* Only flags == 0 is supported. */
+Movie NewMovie(SInt32 flags);
+void DisposeMovie(Movie theMovie);
+TimeScale GetMovieTimeScale(Movie theMovie);
+/* Converts the duration, the active segment and the current time. */
+void SetMovieTimeScale(Movie theMovie, TimeScale timeScale);
+TimeValue GetMovieDuration(Movie theMovie);
+/* currentTime must be NULL: time bases are not implemented. */
+TimeValue GetMovieTime(Movie theMovie, TimeRecord *currentTime);
+
+#if !__LP64__
+/* Read-only movie file access. */
+OSErr OpenMovieFile(const FSSpec *fileSpec, short *resRefNum, SInt8 permission);
+OSErr CloseMovieFile(short resRefNum);
+#endif
+
+
+#ifdef __cplusplus
+}
+#endif
+
 void* AbortPrePrerollMovie(void);
 void* AddCallBackToTimeBase(void);
 void* AddClonedTrackToMovie(void);
@@ -28,14 +238,18 @@ void* AddEmptyTrackToMovie(void);
 void* AddFilePreview(void);
 void* AddImageDescriptionExtension(void);
 void* AddMediaDataRef(void);
+#if __LP64__
 void* AddMediaSample(void);
+#endif
 void* AddMediaSample2(void);
 void* AddMediaSampleFromEncodedFrame(void);
 void* AddMediaSampleReference(void);
 void* AddMediaSampleReferences(void);
 void* AddMediaSampleReferences64(void);
 void* AddMovieExecuteWiredActionsProc(void);
+#if __LP64__
 void* AddMovieResource(void);
+#endif
 void* AddMovieSelection(void);
 void* AddMovieToStorage(void);
 void* AddSampleTableEntriesToMedia(void);
@@ -98,7 +312,9 @@ void* AuthHGetAuthenticationInfo(void);
 void* AuthHSetAuthenticationInfo(void);
 void* BMPCompressorSetEmitHeader(void);
 void* BeginFullScreen(void);
+#if __LP64__
 void* BeginMediaEdits(void);
+#endif
 void* BlendBlitterSetBlendValue(void);
 void* BlitterPreflight(void);
 void* BlitterRenderFrame(void);
@@ -210,7 +426,9 @@ void* ClockTimeChanged(void);
 void* ClockUpdateSoundSamples64(void);
 void* ClockUpdateSoundSamplesAndTimeStamp(void);
 void* CloneRgn(void);
+#if __LP64__
 void* CloseMovieFile(void);
+#endif
 void* CloseMovieStorage(void);
 void* ClosedCaptionGetCCData(void);
 void* ClosedCaptionGetRawText(void);
@@ -246,7 +464,6 @@ void* CompressPicture(void);
 void* CompressPictureFile(void);
 void* CompressSequenceBegin(void);
 void* CompressSequenceFrame(void);
-void* ConcatMatrix(void);
 void* ControlDown(void);
 void* ConvertDataRefToMovieDataRef(void);
 void* ConvertFileToMovieFile(void);
@@ -277,7 +494,9 @@ void* CountUserDataType(void);
 void* CreateComponentInterfaceDictionaryFromXMLData(void);
 void* CreateComponentMessage(void);
 void* CreateMovieControl(void);
+#if __LP64__
 void* CreateMovieFile(void);
+#endif
 void* CreateMovieFileUnicode(void);
 void* CreateMovieFile_priv(void);
 void* CreateMovieStorage(void);
@@ -419,7 +638,11 @@ void* DeleteMovieSegment(void);
 void* DeleteMovieStorage(void);
 void* DeleteNamedComponentMessageParameter(void);
 void* DeleteTrackReference(void);
+#if !__LP64__
+OSErr DeleteTrackSegment(Track track, TimeValue startTime, TimeValue duration);
+#else
 void* DeleteTrackSegment(void);
+#endif
 void* DequeueSyncTask(void);
 void* DequeueSyncTaskFromTimeBaseThread(void);
 void* DetachMovieFromCurrentThread(void);
@@ -461,7 +684,6 @@ void* DisposeMCActionFilterUPP(void);
 void* DisposeMCActionFilterWithRefConUPP(void);
 void* DisposeMCActionNotificationUPP(void);
 void* DisposeMatte(void);
-void* DisposeMovie(void);
 void* DisposeMovieController(void);
 void* DisposeMovieDrawingCompleteUPP(void);
 void* DisposeMovieEditState(void);
@@ -576,7 +798,9 @@ void* DrawPictureFile(void);
 void* DrawTrimmedPicture(void);
 void* DrawTrimmedPictureFile(void);
 void* EndFullScreen(void);
+#if __LP64__
 void* EndMediaEdits(void);
+#endif
 void* EndianCommonChunk_NtoB(void);
 void* EndianContainerChunk_NtoB(void);
 void* EndianExtCommonChunk_NtoB(void);
@@ -586,12 +810,10 @@ void* EndianMatrixRecord_BtoN(void);
 void* EndianModifierTrackGraphicsModeRecord_BtoN(void);
 void* EndianSoundDataChunk_NtoB(void);
 void* EndianVersionChunk_NtoB(void);
-void* EnterMovies(void);
 void* EnterMoviesOnThread(void);
 void* EqualHandles(void);
 void* EqualMatrix(void);
 void* ExecuteCallBack(void);
-void* ExitMovies(void);
 void* ExitMoviesOnThread(void);
 void* ExtendMediaDecodeDurationToDisplayEndTime(void);
 void* FCompressImage(void);
@@ -663,10 +885,6 @@ void* GetDSequenceScreenBuffer(void);
 void* GetDataHandler(void);
 void* GetFirstCallBack(void);
 void* GetFixedSizeAtom(void);
-void* GetGraphicsImporterForDataRef(void);
-void* GetGraphicsImporterForDataRefWithFlags(void);
-void* GetGraphicsImporterForFile(void);
-void* GetGraphicsImporterForFileWithFlags(void);
 void* GetHandleAtom(void);
 void* GetHandlerAtom(void);
 void* GetImageDescriptionCTable(void);
@@ -692,31 +910,47 @@ void* GetMediaDecodeDuration(void);
 void* GetMediaDisplayDuration(void);
 void* GetMediaDisplayEndTime(void);
 void* GetMediaDisplayStartTime(void);
+#if __LP64__
 void* GetMediaDuration(void);
+#endif
 void* GetMediaHandler(void);
+#if __LP64__
 void* GetMediaHandlerDescription(void);
+#endif
 void* GetMediaInputMap(void);
 void* GetMediaLanguage(void);
 void* GetMediaModificationTime(void);
 void* GetMediaNextInterestingDecodeTime(void);
 void* GetMediaNextInterestingDisplayTime(void);
+#if __LP64__
 void* GetMediaNextInterestingTime(void);
+#endif
 void* GetMediaPlayHints(void);
 void* GetMediaPreferredChunkSize(void);
 void* GetMediaPropertyAtom(void);
 void* GetMediaQuality(void);
+#if __LP64__
 void* GetMediaSample(void);
+#endif
 void* GetMediaSample2(void);
+#if __LP64__
 void* GetMediaSampleCount(void);
+#endif
+#if __LP64__
 void* GetMediaSampleDescription(void);
+#endif
+#if __LP64__
 void* GetMediaSampleDescriptionCount(void);
+#endif
 void* GetMediaSampleReference(void);
 void* GetMediaSampleReferences(void);
 void* GetMediaSampleReferences64(void);
 void* GetMediaSeed(void);
 void* GetMediaShadowSync(void);
 void* GetMediaSyncSampleCount(void);
+#if __LP64__
 void* GetMediaTimeScale(void);
+#endif
 void* GetMediaTrack(void);
 void* GetMediaUserData(void);
 void* GetMovieActive(void);
@@ -733,7 +967,9 @@ void* GetMovieAudioMute(void);
 void* GetMovieAudioVolumeLevels(void);
 void* GetMovieAudioVolumeMeteringEnabled(void);
 void* GetMovieBoundsRgn(void);
+#if __LP64__
 void* GetMovieBox(void);
+#endif
 void* GetMovieClipRgn(void);
 void* GetMovieColorTable(void);
 void* GetMovieCompositeBufferFlags(void);
@@ -744,13 +980,16 @@ void* GetMovieDataSize64(void);
 void* GetMovieDefaultDataRef(void);
 void* GetMovieDisplayBoundsRgn(void);
 void* GetMovieDisplayClipRgn(void);
-void* GetMovieDuration(void);
 void* GetMovieEffectiveRate(void);
 void* GetMovieGWorld(void);
 void* GetMovieIdleManager(void);
 void* GetMovieImporterForDataRef(void);
+#if __LP64__
 void* GetMovieIndTrack(void);
+#endif
+#if __LP64__
 void* GetMovieIndTrackType(void);
+#endif
 void* GetMovieLoadState(void);
 void* GetMovieMatrix(void);
 void* GetMovieMaxBitDepth(void);
@@ -775,11 +1014,11 @@ void* GetMovieSegmentDisplayBoundsRgn(void);
 void* GetMovieSelection(void);
 void* GetMovieStatus(void);
 void* GetMovieThreadAttachState(void);
-void* GetMovieTime(void);
 void* GetMovieTimeBase(void);
-void* GetMovieTimeScale(void);
 void* GetMovieTrack(void);
+#if __LP64__
 void* GetMovieTrackCount(void);
+#endif
 void* GetMovieUserData(void);
 void* GetMovieVisualBrightness(void);
 void* GetMovieVisualContext(void);
@@ -787,7 +1026,6 @@ void* GetMovieVisualContrast(void);
 void* GetMovieVisualHue(void);
 void* GetMovieVisualSaturation(void);
 void* GetMovieVolume(void);
-void* GetMoviesError(void);
 void* GetMoviesStickyError(void);
 void* GetNamedComponentMessageParameter(void);
 void* GetNamedComponentMessageParameterInfo(void);
@@ -809,7 +1047,9 @@ void* GetQuickTimePreferencesForReading(void);
 void* GetQuickTimePreferencesForWriting(void);
 void* GetSimilarity(void);
 void* GetSizedPublic(void);
+#if __LP64__
 void* GetSoundDescriptionExtension(void);
+#endif
 void* GetSpriteProperty(void);
 void* GetTimeBaseEffectiveRate(void);
 void* GetTimeBaseFlags(void);
@@ -840,11 +1080,19 @@ void* GetTrackDimensions(void);
 void* GetTrackDisplayBoundsRgn(void);
 void* GetTrackDisplayMatrix(void);
 void* GetTrackDisplayRgn(void);
+#if !__LP64__
+TimeValue GetTrackDuration(Track track);
+#else
 void* GetTrackDuration(void);
+#endif
 void* GetTrackEditCount(void);
 void* GetTrackEditIndex(void);
 void* GetTrackEditInfo(void);
+#if !__LP64__
+Fixed GetTrackEditRate(Track track, TimeValue atTime);
+#else
 void* GetTrackEditRate(void);
+#endif
 void* GetTrackEditRate64(void);
 void* GetTrackEnabled(void);
 void* GetTrackID(void);
@@ -853,12 +1101,22 @@ void* GetTrackLayer(void);
 void* GetTrackLoadSettings(void);
 void* GetTrackMatrix(void);
 void* GetTrackMatte(void);
+#if __LP64__
 void* GetTrackMedia(void);
+#endif
 void* GetTrackModificationTime(void);
 void* GetTrackMovie(void);
 void* GetTrackMovieBoundsRgn(void);
+#if !__LP64__
+void GetTrackNextInterestingTime(Track track, short interestingTimeFlags, TimeValue time, Fixed rate, TimeValue *interestingTime, TimeValue *interestingDuration);
+#else
 void* GetTrackNextInterestingTime(void);
+#endif
+#if !__LP64__
+TimeValue GetTrackOffset(Track track);
+#else
 void* GetTrackOffset(void);
+#endif
 void* GetTrackPict(void);
 void* GetTrackReference(void);
 void* GetTrackReferenceCount(void);
@@ -968,20 +1226,16 @@ void* GraphicsImportCreateCGImage(void);
 void* GraphicsImportDoExportImageFileDialog(void);
 void* GraphicsImportDoExportImageFileToDataRefDialog(void);
 void* GraphicsImportDoesDrawAllPixels(void);
-void* GraphicsImportDraw(void);
 void* GraphicsImportExportImageFile(void);
 void* GraphicsImportExportImageFileToDataRef(void);
 void* GraphicsImportGetAliasedDataReference(void);
 void* GraphicsImportGetAsPicture(void);
 void* GraphicsImportGetBaseDataOffsetAndSize64(void);
-void* GraphicsImportGetBoundsRect(void);
 void* GraphicsImportGetClip(void);
 void* GraphicsImportGetColorSyncProfile(void);
 void* GraphicsImportGetDataFile(void);
-void* GraphicsImportGetDataHandle(void);
 void* GraphicsImportGetDataOffsetAndSize(void);
 void* GraphicsImportGetDataOffsetAndSize64(void);
-void* GraphicsImportGetDataReference(void);
 void* GraphicsImportGetDataReferenceOffsetAndLimit(void);
 void* GraphicsImportGetDataReferenceOffsetAndLimit64(void);
 void* GraphicsImportGetDefaultClip(void);
@@ -993,20 +1247,15 @@ void* GraphicsImportGetDestinationColorSyncProfileRef(void);
 void* GraphicsImportGetExportImageTypeList(void);
 void* GraphicsImportGetExportSettingsAsAtomContainer(void);
 void* GraphicsImportGetFlags(void);
-void* GraphicsImportGetGWorld(void);
 void* GraphicsImportGetGenericColorSyncProfile(void);
 void* GraphicsImportGetGraphicsMode(void);
 void* GraphicsImportGetImageCount(void);
-void* GraphicsImportGetImageDescription(void);
 void* GraphicsImportGetImageIndex(void);
 void* GraphicsImportGetMIMETypeList(void);
-void* GraphicsImportGetMatrix(void);
 void* GraphicsImportGetMetaData(void);
-void* GraphicsImportGetNaturalBounds(void);
 void* GraphicsImportGetOverrideSourceColorSyncProfileRef(void);
 void* GraphicsImportGetPlaybackTimeHints(void);
 void* GraphicsImportGetProgressProc(void);
-void* GraphicsImportGetQuality(void);
 void* GraphicsImportGetReturnGenericColorSyncProfile(void);
 void* GraphicsImportGetSourceRect(void);
 void* GraphicsImportReadData(void);
@@ -1015,26 +1264,19 @@ void* GraphicsImportSaveAsPicture(void);
 void* GraphicsImportSaveAsPictureToDataRef(void);
 void* GraphicsImportSaveAsQuickTimeImageFile(void);
 void* GraphicsImportSaveAsQuickTimeImageFileToDataRef(void);
-void* GraphicsImportSetBoundsRect(void);
 void* GraphicsImportSetClip(void);
-void* GraphicsImportSetDataFile(void);
-void* GraphicsImportSetDataHandle(void);
-void* GraphicsImportSetDataReference(void);
 void* GraphicsImportSetDataReferenceOffsetAndLimit(void);
 void* GraphicsImportSetDataReferenceOffsetAndLimit64(void);
 void* GraphicsImportSetDestRect(void);
 void* GraphicsImportSetDestinationColorSyncProfileRef(void);
 void* GraphicsImportSetExportSettingsFromAtomContainer(void);
 void* GraphicsImportSetFlags(void);
-void* GraphicsImportSetGWorld(void);
 void* GraphicsImportSetGraphicsMode(void);
 void* GraphicsImportSetImageIndex(void);
 void* GraphicsImportSetImageIndexToThumbnail(void);
-void* GraphicsImportSetMatrix(void);
 void* GraphicsImportSetOverrideSourceColorSyncProfileRef(void);
 void* GraphicsImportSetPlaybackTimeHints(void);
 void* GraphicsImportSetProgressProc(void);
-void* GraphicsImportSetQuality(void);
 void* GraphicsImportSetReturnGenericColorSyncProfile(void);
 void* GraphicsImportSetSourceRect(void);
 void* GraphicsImportValidate(void);
@@ -1326,8 +1568,14 @@ void* InetDataHGetHTTPResponseHeaders(void);
 void* InetDataHSetHTTPRequestHeaders(void);
 void* InitializeQTS(void);
 void* InsertEmptyMovieSegment(void);
+#if !__LP64__
+OSErr InsertEmptyTrackSegment(Track track, TimeValue dstIn, TimeValue dstDuration);
+#else
 void* InsertEmptyTrackSegment(void);
+#endif
+#if __LP64__
 void* InsertMediaIntoTrack(void);
+#endif
 void* InsertMovieSegment(void);
 void* InsertTrackSegment(void);
 void* InstallActionGetInfo(void);
@@ -1930,7 +2178,9 @@ void* MediaSuspendResume(void);
 void* MediaTargetRefConsEqual(void);
 void* MediaTimeBaseChanged(void);
 void* MediaTimeChanged(void);
+#if __LP64__
 void* MediaTimeToSampleNum(void);
+#endif
 void* MediaTrackEdited(void);
 void* MediaTrackEditedAtTime(void);
 void* MediaTrackInputMapChanged(void);
@@ -2179,7 +2429,6 @@ void* NewImageGWorld(void);
 void* NewMCActionFilterUPP(void);
 void* NewMCActionFilterWithRefConUPP(void);
 void* NewMCActionNotificationUPP(void);
-void* NewMovie(void);
 void* NewMovieController(void);
 void* NewMovieDrawingCompleteUPP(void);
 void* NewMovieEditState(void);
@@ -2190,8 +2439,12 @@ void* NewMovieExportStageReachedCallbackUPP(void);
 void* NewMovieForDataRefFromHandle(void);
 void* NewMovieFromDataFork(void);
 void* NewMovieFromDataFork64(void);
+#if __LP64__
 void* NewMovieFromDataRef(void);
+#endif
+#if __LP64__
 void* NewMovieFromFile(void);
+#endif
 void* NewMovieFromHandle(void);
 void* NewMovieFromProperties(void);
 void* NewMovieFromScrap(void);
@@ -2202,7 +2455,9 @@ void* NewMoviePrePrerollCompleteUPP(void);
 void* NewMoviePreviewCallOutUPP(void);
 void* NewMovieProgressUPP(void);
 void* NewMovieRgnCoverUPP(void);
+#if __LP64__
 void* NewMovieTrack(void);
+#endif
 void* NewMoviesErrorUPP(void);
 void* NewMusicMIDIReadHookUPP(void);
 void* NewMusicMIDISendUPP(void);
@@ -2286,7 +2541,9 @@ void* NewStdPixUPP(void);
 void* NewTextMediaUPP(void);
 void* NewTimeBase(void);
 void* NewTrackEditState(void);
+#if __LP64__
 void* NewTrackMedia(void);
+#endif
 void* NewTrackTransferUPP(void);
 void* NewTuneCallBackUPP(void);
 void* NewTunePlayCallBackUPP(void);
@@ -2300,7 +2557,9 @@ void* NewVdigIntUPP(void);
 void* NewYUVPtrsUPP(void);
 void* OpenADataHandler(void);
 void* OpenADataHandler2(void);
+#if __LP64__
 void* OpenMovieFile(void);
+#endif
 void* OpenMovieFileUnicode(void);
 void* OpenMovieStorage(void);
 void* OpenPreviewComponentForFile(void);
@@ -2868,7 +3127,6 @@ void* QTNewDataReferenceWithDirectoryCFString(void);
 void* QTNewDataReferenceWithDirectoryUnicode(void);
 void* QTNewEmptyHandle(void);
 void* QTNewGWorld(void);
-void* QTNewGWorldFromPtr(void);
 void* QTNewHandle(void);
 void* QTNewHandleClear(void);
 void* QTNewObjectSpecifier(void);
@@ -3802,7 +4060,6 @@ void* RTPRssmSetPayloadHeaderLength(void);
 void* RTPRssmSetSampleDescription(void);
 void* RTPRssmSetStreamHandler(void);
 void* RTPRssmSetTimeScale(void);
-void* RectMatrix(void);
 void* ReleaseQuickTimePreferences(void);
 void* ReleaseQuickTimePreferencesForReading(void);
 void* ReleaseQuickTimePreferencesForWriting(void);
@@ -4114,8 +4371,9 @@ void* SHTeardownHWMC(void);
 void* SSMusicValidateAtomicInstrument(void);
 void* SampleNumToMediaDecodeTime(void);
 void* SampleNumToMediaDisplayTime(void);
+#if __LP64__
 void* SampleNumToMediaTime(void);
-void* ScaleMatrix(void);
+#endif
 void* ScaleMovieSegment(void);
 void* ScaleTrackSegment(void);
 void* ScalingCodecClientGetBlitterProc(void);
@@ -4157,7 +4415,6 @@ void* SetDSequenceNonScheduledDisplayTime(void);
 void* SetDSequenceSrcRect(void);
 void* SetDSequenceTimeCode(void);
 void* SetDSequenceTransferMode(void);
-void* SetIdentityMatrix(void);
 void* SetImageDescriptionCTable(void);
 void* SetMediaBoundaryTimes(void);
 void* SetMediaDataHandler(void);
@@ -4212,7 +4469,6 @@ void* SetMoviePropertyAtom(void);
 void* SetMovieRate(void);
 void* SetMovieSelection(void);
 void* SetMovieTime(void);
-void* SetMovieTimeScale(void);
 void* SetMovieTimeValue(void);
 void* SetMovieUseTrackForTimeTableCallBack(void);
 void* SetMovieVideoOutput(void);
@@ -4260,7 +4516,11 @@ void* SetTrackLayer(void);
 void* SetTrackLoadSettings(void);
 void* SetTrackMatrix(void);
 void* SetTrackMatte(void);
+#if !__LP64__
+void SetTrackOffset(Track track, TimeValue movieOffsetTime);
+#else
 void* SetTrackOffset(void);
+#endif
 void* SetTrackPrecompositeFlags(void);
 void* SetTrackPrecompositeFlagsWithMask(void);
 void* SetTrackReference(void);
@@ -4358,14 +4618,17 @@ void* TextMediaSetTextSampleData(void);
 void* TrackCompositingChanged(void);
 void* TrackIsActive(void);
 void* TrackTimeToMediaDisplayTime(void);
+#if !__LP64__
+TimeValue TrackTimeToMediaTime(TimeValue value, Track track);
+#else
 void* TrackTimeToMediaTime(void);
+#endif
 void* TrackTimeToMediaTimePriv(void);
 void* TransformFixedPoints(void);
 void* TransformFixedRect(void);
 void* TransformPoints(void);
 void* TransformRect(void);
 void* TransformRgn(void);
-void* TranslateMatrix(void);
 void* TranslateMatrixTo(void);
 void* TrimImage(void);
 void* TuneFlush(void);
@@ -4406,7 +4669,9 @@ void* UpdateLogFileOpen(void);
 void* UpdateLogFilePrintfGuts(void);
 void* UpdateMovie(void);
 void* UpdateMovieInStorage(void);
+#if __LP64__
 void* UpdateMovieResource(void);
+#endif
 void* UpdateRemapTable(void);
 void* UseMovieEditState(void);
 void* UseTrackEditState(void);

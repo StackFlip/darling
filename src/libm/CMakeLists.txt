@@ -11,26 +11,43 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Source)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../libc/darwin)
 add_definitions(-DPRIVATE)
 
-if (TARGET_i386 OR TARGET_x86_64)
-	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -msse -msse2 -msse3")
-	include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Source/Intel)
-	add_definitions(-Dmovsxw=movsw)
-elseif (TARGET_ARM64)
-	include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Source/ARM)
-	add_definitions(-DARMLIBM_FENV_SUPPORT)
-endif ()
+# The Intel and the ARM slices are built from different sources (libm_intel_sources and
+# libm_arm_sources below), with their own headers and options, which libm_setup_family() gives a
+# target of one slice.
+function(libm_setup_family target family)
+	if (family STREQUAL "x86")
+		target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source/Intel)
+		target_compile_definitions(${target} PRIVATE movsxw=movsw)
+		target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:-msse -msse2 -msse3>)
+	else ()
+		target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source/ARM)
+		target_compile_definitions(${target} PRIVATE ARMLIBM_FENV_SUPPORT)
+	endif ()
+endfunction()
 
 set(libm_sources
 	Source/abs.c
 	Source/sincos.c
 	Source/exp10.c
+	Source/roundeven.c
+	Source/simd_invert.c
+	Source/simd_identity.c
 	#Source/nan.c
 	#Source/nanl.c
 	#Source/version_info.c
 )
+set_source_files_properties(Source/sincos.c PROPERTIES COMPILE_FLAGS "-fno-builtin")
+# pow(10, x) is otherwise folded into __exp10, the very function being defined
+set_source_files_properties(Source/exp10.c PROPERTIES COMPILE_FLAGS "-fno-builtin")
+# without SSE4.1 the compiler expands round() and trunc() into arithmetic that
+# depends on the rounding direction; roundeven must not
+set_source_files_properties(Source/roundeven.c PROPERTIES COMPILE_FLAGS "-fno-builtin")
+# Lower __builtin_fma/__builtin_rint/__builtin_round/__builtin_sqrt to
+# ARM64 hardware FP instructions without libcalls.
+set_source_files_properties(Source/ARM/arm64_float_math.c PROPERTIES COMPILE_FLAGS "-O2")
 
-if (TARGET_i386 OR TARGET_x86_64)
-	set(libm_sources ${libm_sources}
+# The sources of the Intel slices (i386, x86_64)
+set(libm_intel_sources
 		Source/Intel/acos.c
 		Source/Intel/asin.c
 		Source/Intel/atan.c
@@ -110,7 +127,8 @@ if (TARGET_i386 OR TARGET_x86_64)
 		Source/Intel/log2f.S
 		Source/Intel/log2.S
 		Source/Intel/logf.S
-		#Source/Intel/log.S
+		# log.S provides double log2 (BASE2) when built with BUILDING_FOR_CARBONCORE_LEGACY
+		Source/Intel/log.S
 		Source/Intel/lrintl.S
 		Source/Intel/lroundf.S
 		Source/Intel/lroundl.S
@@ -154,7 +172,7 @@ if (TARGET_i386 OR TARGET_x86_64)
 		Source/Intel/truncl.S
 		Source/Intel/trunc.S
 	)
-elseif (TARGET_ARM64)
+
 	# ARM64 / arm64e libm sources.
 	#
 	# Most transcendentals come from FreeBSD msun (also the basis of openlibm).
@@ -172,7 +190,7 @@ elseif (TARGET_ARM64)
 	# wrappers whose __builtin_ actually lowers to an instruction. Builtins
 	# like __builtin_sin/__builtin_pow that reduce back to a libm call are
 	# NOT used here (they would self-recurse).
-	set(libm_sources ${libm_sources}
+	set(libm_arm_sources
 		# transcendentals — double and float
 		Source/ARM/acos_freeBSD.c
 		Source/ARM/acosf_freeBSD.c
@@ -193,9 +211,9 @@ elseif (TARGET_ARM64)
 		Source/ARM/cosh_freeBSD.c
 		Source/ARM/coshf_freeBSD.c
 		Source/ARM/exp_freeBSD.c
-		Source/ARM/expf_freeBSD.c
+		# Source/ARM/expf_freeBSD.c (superseded by arm64_float_math.c)
 		Source/ARM/exp2_freeBSD.c
-		Source/ARM/exp2f_freeBSD.c
+		# Source/ARM/exp2f_freeBSD.c (superseded by arm64_float_math.c)
 		Source/ARM/expm1_freeBSD.c
 		Source/ARM/expm1f_freeBSD.c
 		# fma / fmaf now come from arm64_builtins.c (__builtin_fma → FMADD).
@@ -204,26 +222,26 @@ elseif (TARGET_ARM64)
 		Source/ARM/fmod_freeBSD.c
 		Source/ARM/fmodf.c
 		Source/ARM/e_hypot.c
-		Source/ARM/e_hypotf.c
+		# Source/ARM/e_hypotf.c (superseded by arm64_float_math.c)
 		Source/ARM/log.c		# Apple: log10 + log1p (table-based)
 		Source/ARM/log_freeBSD.c
-		Source/ARM/logf_freeBSD.c
+		# Source/ARM/logf_freeBSD.c (superseded by arm64_float_math.c)
 		Source/ARM/log2_freeBSD.c
-		Source/ARM/log10f_freeBSD.c
+		# Source/ARM/log10f_freeBSD.c (superseded by arm64_float_math.c)
 		Source/ARM/log2f_freeBSD.c
 		Source/ARM/log1pf_freeBSD.c
 		Source/ARM/e_pow.c
-		Source/ARM/e_powf.c
+		# Source/ARM/e_powf.c (superseded by arm64_float_math.c)
 		Source/ARM/sinh_freeBSD.c
 		Source/ARM/sinhf_freeBSD.c
 		Source/ARM/s_sin.c
 		Source/ARM/s_cos.c
 		Source/ARM/s_tan.c
-		Source/ARM/s_sinf.c
-		Source/ARM/s_cosf.c
-		Source/ARM/s_tanf.c
+		# Source/ARM/s_sinf.c (superseded by arm64_float_math.c)
+		# Source/ARM/s_cosf.c (superseded by arm64_float_math.c)
+		# Source/ARM/s_tanf.c (superseded by arm64_float_math.c)
 		Source/ARM/tanh_freeBSD.c
-		Source/ARM/tanhf_freeBSD.c
+		# Source/ARM/tanhf_freeBSD.c (superseded by arm64_float_math.c)
 		# bessel / gamma / error
 		Source/ARM/erf.c
 		Source/ARM/erfc.c
@@ -292,6 +310,9 @@ elseif (TARGET_ARM64)
 		# copysign SIMD) — each __builtin_* verified at -O2 to lower to
 		# hardware. Self-recursing builtins (sin, exp, log, ...) are NOT here.
 		Source/ARM/arm64_builtins.c
+		# Clean-room bit-exact ARM64 single-precision math implementations
+		# (expf, exp2f, tanhf, logf, log10f, sinf, cosf, tanf, powf, hypotf).
+		Source/ARM/arm64_float_math.c
 		# math.h classification family backings (___isnan, ___isinf, ...,
 		# ___fpclassify variants) implemented via clang predicate builtins.
 		Source/ARM/arm64_classify.c
@@ -301,35 +322,147 @@ elseif (TARGET_ARM64)
 		# ___Libm_version stamp.
 		Source/ARM/version_info.c
 	)
-endif ()
+
 
 # Gross hack to rename symbols in $fenv_access_off variants
 set(CMAKE_AR "${CMAKE_CURRENT_SOURCE_DIR}/rename_wrapper")
 
-if (TARGET_i386 OR TARGET_x86_64)
-	add_darling_object_library(system_m_extra Source/Intel/xmm_misc.c Source/Intel/xmm_log.c Source/Intel/fmaxfminfdim.S Source/Intel/nextafter.S Source/Intel/xmm_remainder.c Source/Intel/e_remquol.S)
-	set_target_properties(system_m_extra PROPERTIES COMPILE_FLAGS "-UBUILDING_FOR_CARBONCORE_LEGACY -ggdb")
-else ()
-	add_darling_object_library(system_m_extra Source/empty.c)
-endif ()
-make_fat(system_m_extra)
+# One object library per slice, system_m_<arch>, with the sources of its family (and, for the Intel
+# slices, system_m_extra_<arch>, built without BUILDING_FOR_CARBONCORE_LEGACY)
+set(libm_arch_objects "")
+set(libm_intel_archs "")
+set(libm_arm_archs "")
+foreach (arch IN LISTS DARLING_ARCHS)
+	darling_arch_family(${arch} family)
+	if (family STREQUAL "x86")
+		add_darling_object_library(system_m_${arch} ARCHS ${arch} SOURCES ${libm_sources} ${libm_intel_sources})
+		add_darling_object_library(system_m_extra_${arch} ARCHS ${arch} SOURCES
+			Source/Intel/xmm_misc.c Source/Intel/xmm_log.c Source/Intel/fmaxfminfdim.S
+			Source/Intel/nextafter.S Source/Intel/xmm_remainder.c Source/Intel/e_remquol.S)
+		set_property(TARGET system_m_extra_${arch} APPEND_STRING PROPERTY
+			COMPILE_FLAGS " -UBUILDING_FOR_CARBONCORE_LEGACY -ggdb")
+		libm_setup_family(system_m_extra_${arch} ${family})
+		list(APPEND libm_arch_objects $<TARGET_OBJECTS:system_m_extra_${arch}>)
+		list(APPEND libm_intel_archs ${arch})
+	elseif (family STREQUAL "arm")
+		add_darling_object_library(system_m_${arch} ARCHS ${arch} SOURCES ${libm_sources} ${libm_arm_sources})
+		list(APPEND libm_arm_archs ${arch})
+	else ()
+		message(FATAL_ERROR "libm: no sources for the ${arch} slice")
+	endif ()
+	libm_setup_family(system_m_${arch} ${family})
+	list(APPEND libm_arch_objects $<TARGET_OBJECTS:system_m_${arch}>)
+endforeach ()
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_m.dylib")
-if (TARGET_ARM64)
-	set(LIBM_ALIAS_FLAGS "-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libm_arm_vfp.a.alias")
-else ()
-	set(LIBM_ALIAS_FLAGS "-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libm_Intel.a.alias -Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libmathCommonIntel.alias")
+# The export aliases of each family
+darling_xarch_flags(LIBM_INTEL_ALIAS_FLAGS ARCHS ${libm_intel_archs} OPTIONS
+	"-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libm_Intel.a.alias"
+	"-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libmathCommonIntel.alias")
+darling_xarch_flags(LIBM_ARM_ALIAS_FLAGS ARCHS ${libm_arm_archs} OPTIONS
+	"-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libm_arm_vfp.a.alias")
+set(LIBM_LINK_FLAGS "${LIBM_INTEL_ALIAS_FLAGS} ${LIBM_ARM_ALIAS_FLAGS}")
+list(LENGTH DARLING_ARCHS libm_arch_count)
+if (libm_arch_count GREATER 1)
+	# Each slice's link gets the objects of the other slices too, which it skips
+	string(APPEND LIBM_LINK_FLAGS " -Wl,-no_arch_warnings")
 endif ()
-add_circular(system_m FAT
-	SOURCES
-		${libm_sources}
+# The sources of the ppc slice (opt-in, see cmake/darling_ppc.cmake): the generic ones and those of Source/PowerPC
+set(libm_ppc_sources
+	${libm_sources}
+		Source/PowerPC/ArcHyperbolicDD.c
+		Source/PowerPC/ArcSinCosDD.c
+		Source/PowerPC/ArcTanDD.c
+		Source/PowerPC/AuxiliaryDD.c
+		Source/PowerPC/ErfDD.c
+		Source/PowerPC/ExpDD.c
+		Source/PowerPC/ExpTableLD.c
+		Source/PowerPC/FastSinCos.c
+		Source/PowerPC/GammaDD.c
+		Source/PowerPC/HyperbolicDD.c
+		Source/PowerPC/LogDD.c
+		Source/PowerPC/LogTableLD.c
+		Source/PowerPC/PowerDD.c
+		Source/PowerPC/SinCosTanDD.c
+		Source/PowerPC/SqrtDD.c
+		Source/PowerPC/arctg.c
+		Source/PowerPC/ashachath.c
+		Source/PowerPC/asinacos.c
+		Source/PowerPC/atan2.c
+		Source/PowerPC/ceilfloor.c
+		Source/PowerPC/complex.c
+		Source/PowerPC/complexld64.c
+		Source/PowerPC/containsNothingPowerPC.c
+		Source/PowerPC/copysign.c
+		Source/PowerPC/d3ops.c
+		Source/PowerPC/e_j0.c
+		Source/PowerPC/e_j1.c
+		Source/PowerPC/e_jn.c
+		Source/PowerPC/erfcerf.c
+		Source/PowerPC/expTable.c
+		Source/PowerPC/fabs.c
+		Source/PowerPC/fenv.c
+		Source/PowerPC/sincos.c
+		Source/PowerPC/c99extra.c
+		Source/PowerPC/finite.c
+		Source/PowerPC/floating.c
+		Source/PowerPC/fpmacros.c
+		Source/PowerPC/frexpldexp.c
+		Source/PowerPC/gamma.c
+		Source/PowerPC/gamma9.c
+		Source/PowerPC/hypot.c
+		Source/PowerPC/ld64.c
+		Source/PowerPC/lgamma.c
+		Source/PowerPC/libversion.c
+		Source/PowerPC/logTable.c
+		Source/PowerPC/logb.c
+		Source/PowerPC/matherr.c
+		Source/PowerPC/minmaxdim.c
+		Source/PowerPC/nan.c
+		Source/PowerPC/nanl.c
+		Source/PowerPC/nanl64.c
+		Source/PowerPC/nextafter.c
+		Source/PowerPC/power.c
+		Source/PowerPC/remmod.c
+		Source/PowerPC/rndint.c
+		Source/PowerPC/rndtol.c
+		Source/PowerPC/s_cbrt.c
+		Source/PowerPC/scalb.c
+		Source/PowerPC/shchth.c
+		Source/PowerPC/significand.c
+		Source/PowerPC/sqrt.c
+		Source/PowerPC/tableExpD.c
+		Source/PowerPC/tableLogD.c
+		Source/PowerPC/tanatantable.c
+		Source/PowerPC/tg.c
+		Source/PowerPC/w_cabs.c
+		Source/PowerPC/w_drem.c
+		Source/PowerPC/w_scalb.c
+)
+# long double is 128 bits on ppc; these sources provide the entry points (named $LDBL64) of programs built
+# with long double as 64 bits, and are compiled that way
+set_source_files_properties(Source/PowerPC/ld64.c Source/PowerPC/complexld64.c Source/PowerPC/nanl64.c
+	PROPERTIES COMPILE_FLAGS "-mlong-double-64")
+# sqrtf is the double sqrt rounded to float. GCC turns that expression into a call of sqrtf when it knows sqrt as a
+# built-in (the result is the same), which makes sqrtf call itself
+set_source_files_properties(Source/PowerPC/floating.c PROPERTIES COMPILE_FLAGS "-fno-builtin-sqrt")
+# The same for sincos, made of a sin and a cos of the same argument: GCC turns the pair into a call of sincos
+set_source_files_properties(Source/PowerPC/sincos.c PROPERTIES COMPILE_FLAGS "-fno-builtin-sin -fno-builtin-cos")
+# the simd functions use vector extensions of clang
+list(REMOVE_ITEM libm_ppc_sources Source/simd_invert.c Source/simd_identity.c)
+
+add_circular(system_m FAT PPC PPC_STRICT
+	PPC_SOURCES ${libm_ppc_sources}
+	PPC_OPTIONS -I${CMAKE_CURRENT_SOURCE_DIR}/Source/PowerPC
+	PPC_SIBLINGS system_kernel system_c system_malloc system_pthread platform system_dyld compiler_rt
 	OBJECTS
-		$<TARGET_OBJECTS:system_m_extra>
+		${libm_arch_objects}
 	SIBLINGS
 		system_c
+		compiler_rt
 		system_dyld
 	LINK_FLAGS
-		"${LIBM_ALIAS_FLAGS}"
+		"${LIBM_LINK_FLAGS}"
 )
 #set_property(TARGET system_m APPEND_STRING PROPERTY LINK_FLAGS
 #	"-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libm_Intel.a.alias -Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/Exports/libmathCommonIntel.alias")
@@ -340,5 +473,22 @@ install(TARGETS system_m DESTINATION libexec/darling/usr/lib/system)
 
 set(CMAKE_AR "${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/ar/${APPLE_TARGET_TRIPLET_PRIMARY}-ar")
 set(CMAKE_RANLIB "${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/ar/${APPLE_TARGET_TRIPLET_PRIMARY}-ranlib")
-add_darling_static_library(system_m_static SOURCES ${libm_sources} $<TARGET_OBJECTS:system_m_extra>)
-make_fat(system_m_static)
+# One archive per slice, joined into system_m_static with lipo
+foreach (arch IN LISTS DARLING_ARCHS)
+	set(libm_static_objects $<TARGET_OBJECTS:system_m_${arch}>)
+	if (TARGET system_m_extra_${arch})
+		list(APPEND libm_static_objects $<TARGET_OBJECTS:system_m_extra_${arch}>)
+	endif ()
+	add_darling_static_library(system_m_static_${arch} ARCHS ${arch} SOURCES ${libm_static_objects})
+endforeach ()
+darling_lipo_static_library_slices(system_m_static ${DARLING_ARCHS})
+
+# Host-side check of the long double signbit helper in the SDK math.h
+add_test(NAME libm_signbit_header
+	COMMAND ${CMAKE_COMMAND}
+		-DCOMPILER=${CMAKE_C_COMPILER}
+		-DSDK=${CMAKE_SOURCE_DIR}/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+		-DPROBE=${CMAKE_SOURCE_DIR}/tests/libm/signbit_probe.c
+		-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/signbit_header
+		-P ${CMAKE_SOURCE_DIR}/tests/libm/signbit_header.cmake
+)

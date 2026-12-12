@@ -33,8 +33,60 @@ Module.symvers
 # (anchored to the top level only -- this used to be unanchored and silently
 # ignored any "tests" directory anywhere in the tree, e.g. src/CoreAudio/**/tests/)
 /tests/*
+!/tests/adhoc-sign/
+!/tests/adhoc-sign/**
 !/tests/coreaudio/
 !/tests/coreaudio/**
+!/tests/launcher/
+!/tests/launcher/**
+!/tests/libm/
+!/tests/libm/**
+!/tests/m68k-classic/
+!/tests/m68k-classic/**
+!/tests/mldr/
+!/tests/mldr/**
+!/tests/opencl/
+!/tests/opencl/**
+!/tests/opendirectory/
+!/tests/opendirectory/**
+!/tests/ppc-kernel/
+!/tests/ppc-kernel/**
+!/tests/ppc-hello/
+!/tests/ppc-hello/**
+!/tests/ppc-objc/
+!/tests/ppc-objc/**
+!/tests/ppc-appkit/
+!/tests/ppc-appkit/**
+!/tests/ppc-cfm/
+!/tests/ppc-cfm/**
+!/tests/ppc-fat-slice/
+!/tests/ppc-fat-slice/**
+!/tests/ppc-m68k/
+!/tests/ppc-m68k/**
+!/tests/ppc-signals/
+!/tests/ppc-signals/**
+!/tests/ppc-trace/
+!/tests/ppc-trace/**
+!/tests/ppc-load/
+!/tests/ppc-load/**
+!/tests/ppc-commoncrypto/
+!/tests/ppc-commoncrypto/**
+!/tests/ppc-undefined-symbols/
+!/tests/ppc-undefined-symbols/**
+!/tests/prefsd/
+!/tests/prefsd/**
+!/tests/shellspawn/
+!/tests/shellspawn/**
+!/tests/app-api-compat.py
+!/tests/appkit-app-api-compat.m
+!/tests/binfmt-config.py
+!/tests/binfmt-helper.py
+!/tests/binfmt-launcher.py
+!/tests/binfmt-stub.c
+!/tests/darling-desktop.py
+!/tests/subrepo-ci.py
+!/tests/fat-header-dependencies.py
+!/tests/darling-unit.cmake
 
 # The suggested build folder
 build
@@ -71,7 +123,6 @@ debian/darling-cli-python-common/
 debian/darling-pyobjc/
 debian/darling-ruby/
 debian/darling-perl/
-debian/darling-jsc-webkit-common/
 debian/darling-jsc/
 debian/darling-iokitd-cli-devenv-gui-common/
 debian/darling-cli-devenv-gui-stubs-common/
@@ -82,3 +133,4 @@ debian/*.substvars
 .idea
 cmake-build-*
 .worktrees/
+build-macos/

@@ -33,62 +33,11 @@ static void initme(void) {
 
 // These stubs should prob be moved elsewhere
 
-OSErr ActivateTSMDocument(TSMDocumentID a)
-{
-    if (verbose) puts("STUB: ActivateTSMDocument called");
-	return 0;
-}
-
-OSErr DeactivateTSMDocument(TSMDocumentID a)
-{
-    if (verbose) puts("STUB: DeactivateTSMDocument called");
-	return 0;
-}
-
+#ifdef __LP64__
+// (the 32-bit Dialog Manager is HIToolbox/src/Dialogs.c)
 OSStatus CreateStandardAlert(AlertType a, CFStringRef b, CFStringRef c, const AlertStdCFStringAlertParamRec * d, DialogRef * e)
 {
     if (verbose) puts("STUB: CreateStandardAlert called");
-	return 0;
-}
-
-OSErr UseInputWindow(TSMDocumentID a, Boolean b)
-{
-    if (verbose) puts("STUB: UseInputWindow called");
-	return 0;
-}
-
-void FlushEvents(EventMask a, EventMask b)
-{
-    if (verbose) puts("STUB: FlushEvents called");
-}
-
-EventTargetRef GetApplicationEventTarget(void)
-{
-    if (verbose) puts("STUB: GetApplicationEventTarget called");
-	return (EventTargetRef)0;
-}
-
-OSStatus GetEventDispatcherTarget()
-{
-    if (verbose) puts("STUB: GetEventDispatcherTarget called");
-	return 0;
-}
-
-OSStatus GetScrapByName(CFStringRef a, OptionBits b, ScrapRef * c)
-{
-    if (verbose) puts("STUB: GetScrapByName called");
-	return 0;
-}
-
-OSStatus GetScrapFlavorData(ScrapRef a, ScrapFlavorType b, Size * c, void * d)
-{
-    if (verbose) puts("STUB: GetScrapFlavorData called");
-	return 0;
-}
-
-OSStatus GetScrapFlavorSize(ScrapRef a, ScrapFlavorType b, Size * c)
-{
-    if (verbose) puts("STUB: GetScrapFlavorSize called");
 	return 0;
 }
 
@@ -98,67 +47,10 @@ OSStatus GetStandardAlertDefaultParams(AlertStdCFStringAlertParamPtr a, UInt32 b
 	return 0;
 }
 
-void HideMenuBar(void)
-{
-    if (verbose) puts("STUB: HideMenuBar called");
-	
-}
-
-OSErr NMInstall(NMRecPtr a)
-{
-    if (verbose) puts("STUB: NMInstall called");
-	return 0;
-}
-
-OSErr NewTSMDocument(short a, InterfaceTypeList b, TSMDocumentID * c, long d)
-{
-    if (verbose) puts("STUB: NewTSMDocument called");
-	return 0;
-}
-
-OSStatus ProcessHICommand(const HICommand * a)
-{
-    if (verbose) puts("STUB: ProcessHICommand called");
-	return 0;
-}
-
-OSStatus PutScrapFlavor(ScrapRef a, ScrapFlavorType b, ScrapFlavorFlags c, Size d, const void * e)
-{
-    if (verbose) puts("STUB: PutScrapFlavor called");
-	return 0;
-}
-
-void RunApplicationEventLoop(void)
-{
-    if (verbose) puts("STUB: RunApplicationEventLoop called");
-	
-}
-
 OSStatus RunStandardAlert(DialogRef a, ModalFilterUPP b, DialogItemIndex * c)
 {
     if (verbose) puts("STUB: RunStandardAlert called");
 	return 0;
 }
+#endif
 
-OSStatus SetEventMask(EventMask a)
-{
-    if (verbose) puts("STUB: SetEventMask called");
-	return 0;
-}
-
-OSStatus SetEventParameter(EventRef a, EventParamName b, EventParamType c, UInt32 d, const void * e)
-{
-    if (verbose) puts("STUB: SetEventParameter called");
-	return 0;
-}
-
-void ShowMenuBar(void)
-{
-    if (verbose) puts("STUB: ShowMenuBar called");
-}
-
-
-void GetKeys (KeyMap theKeys)
-{
-
-}

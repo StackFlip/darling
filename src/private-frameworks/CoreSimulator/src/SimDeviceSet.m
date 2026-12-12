@@ -18,17 +18,59 @@
 */
 
 #import <CoreSimulator/SimDeviceSet.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SimDeviceSet
 
+- (NSArray *)devices
+{
+    return @[];
+}
+
+- (NSDictionary *)devicesByUDID
+{
+    return @{};
+}
+
+- (NSArray *)availableDevices
+{
+    return @[];
+}
+
+- (NSArray *)devicePairs
+{
+    return @[];
+}
+
+- (NSDictionary *)devicePairsByUUID
+{
+    return @{};
+}
+
+- (NSString *)setPath
+{
+    NSString *path = [@"~/Library/Developer/CoreSimulator/Devices" stringByExpandingTildeInPath];
+    return [path length] > 0 ? path : @"/Library/Developer/CoreSimulator/Devices";
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

@@ -1,34 +1,362 @@
-/*
- This file is part of Darling.
+/* Copyright (c) 2006-2007 Christopher J. W. Lloyd <cjwl@objc.net>
 
- Copyright (C) 2025 Darling Developers
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
 
- Darling is free software: you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
- Darling is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- GNU General Public License for more details.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 
- You should have received a copy of the GNU General Public License
- along with Darling.  If not, see <http://www.gnu.org/licenses/>.
-*/
+#import "NSTextStorage_concrete.h"
+#import <AppKit/NSAttributedString.h>
+#import <AppKit/NSLayoutManager.h>
+#import <AppKit/NSTextStorage.h>
+#import <Foundation/NSKeyedArchiver.h>
 
-#import <UIFoundation/NSTextStorage.h>
+NSString *const NSTextStorageWillProcessEditingNotification =
+        @"NSTextStorageWillProcessEditingNotification";
+NSString *const NSTextStorageDidProcessEditingNotification =
+        @"NSTextStorageDidProcessEditingNotification";
+
+// One attribute run of a text storage: a text storage of its own whose text and attributes are those of a stretch of the
+// storage it came from. Reading and editing go through to that storage, so changing the run changes the storage; the run
+// follows its own edits (its range grows and shrinks with them). Edits of the storage made by others do not move it.
+@interface UIFTextStorageAttributeRun : NSTextStorage {
+    NSTextStorage *_parent;
+    NSRange _range;
+}
+- initWithTextStorage: (NSTextStorage *) parent range: (NSRange) range;
+@end
+
+@implementation UIFTextStorageAttributeRun
+
+- initWithTextStorage: (NSTextStorage *) parent range: (NSRange) range {
+    if ((self = [super init]) != nil) {
+        _parent = [parent retain];
+        _range = range;
+    }
+    return self;
+}
+
+- (void) dealloc {
+    [_parent release];
+    [super dealloc];
+}
+
+- (NSString *) string {
+    NSUInteger parentLength = [_parent length];
+    NSRange range = NSIntersectionRange(_range, NSMakeRange(0, parentLength));
+    return [[_parent string] substringWithRange: range];
+}
+
+- (NSDictionary *) attributesAtIndex: (NSUInteger) index effectiveRange: (NSRangePointer) effectiveRange {
+    if (index >= _range.length)
+        [NSException raise: NSRangeException format: @"-[%@ attributesAtIndex:effectiveRange:]: index %lu beyond the run of length %lu", [self class], (unsigned long)index, (unsigned long)_range.length];
+
+    NSRange parentRange;
+    NSDictionary *attributes = [_parent attributesAtIndex: _range.location + index effectiveRange: &parentRange];
+    if (effectiveRange != NULL) {
+        NSRange inRun = NSIntersectionRange(parentRange, _range);
+        *effectiveRange = NSMakeRange(inRun.location - _range.location, inRun.length);
+    }
+    return attributes;
+}
+
+- (void) replaceCharactersInRange: (NSRange) range withString: (NSString *) string {
+    if (NSMaxRange(range) > _range.length)
+        [NSException raise: NSRangeException format: @"-[%@ replaceCharactersInRange:withString:]: range {%lu, %lu} beyond the run of length %lu", [self class], (unsigned long)range.location, (unsigned long)range.length, (unsigned long)_range.length];
+
+    [_parent replaceCharactersInRange: NSMakeRange(_range.location + range.location, range.length) withString: string];
+    _range.length = _range.length - range.length + [string length];
+}
+
+- (void) setAttributes: (NSDictionary *) attributes range: (NSRange) range {
+    if (NSMaxRange(range) > _range.length)
+        [NSException raise: NSRangeException format: @"-[%@ setAttributes:range:]: range {%lu, %lu} beyond the run of length %lu", [self class], (unsigned long)range.location, (unsigned long)range.length, (unsigned long)_range.length];
+
+    [_parent setAttributes: attributes range: NSMakeRange(_range.location + range.location, range.length)];
+}
+
+@end
 
 @implementation NSTextStorage
 
-- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
-{
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
++ (BOOL) supportsSecureCoding {
+    return YES;
 }
 
-- (void)forwardInvocation:(NSInvocation *)anInvocation
++ allocWithZone: (NSZone *) zone {
+    if (self == [NSTextStorage class])
+        return NSAllocateObject([NSTextStorage_concrete class], 0, NULL);
+
+    return NSAllocateObject(self, 0, zone);
+}
+
+- initWithCoder: (NSCoder *) coder {
+    _layoutManagers = [NSMutableArray new];
+    return self;
+}
+
+- (void) encodeWithCoder: (NSCoder *) coder {
+}
+
+// The initializers a subclass reaches through super. The storage is the subclass's own: these only set up what
+// NSTextStorage keeps, and the subclass puts the text and attributes it was given into its storage. None of them calls
+// another initializer of the receiver, so a subclass that overrides several of them sees exactly the one that was
+// called.
+- init {
+    if ((self = [super init]) != nil)
+        _layoutManagers = [NSMutableArray new];
+    return self;
+}
+
+- initWithString: (NSString *) string {
+    _layoutManagers = [NSMutableArray new];
+    return self;
+}
+
+- initWithString: (NSString *) string attributes: (NSDictionary *) attributes {
+    _layoutManagers = [NSMutableArray new];
+    return self;
+}
+
+- initWithAttributedString: (NSAttributedString *) attributedString {
+    _layoutManagers = [NSMutableArray new];
+    return self;
+}
+
+static void updateDelegateObservation(NSTextStorage *self, id delegate, BOOL add);
+
+- (void) dealloc {
+    updateDelegateObservation(self, _delegate, NO);
+    [_layoutManagers release];
+    NS_EXTRA_FREE(NSTextStorage, self);
+    [super dealloc];
+}
+
+- delegate {
+    return _delegate;
+}
+
+- (NSArray *) layoutManagers {
+    return _layoutManagers;
+}
+
+- (NSInteger) changeInLength {
+    return _changeInLength;
+}
+
+- (NSTextStorageEditActions) editedMask {
+    return _editedMask;
+}
+
+- (NSRange) editedRange {
+    return NS_EXTRA(NSTextStorage, self)->_editedRange;
+}
+
+// The delegate observes the two notifications posted by -processEditing, for the methods it implements.
+static void updateDelegateObservation(NSTextStorage *self, id delegate, BOOL add) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+
+    if (delegate == nil)
+        return;
+    if (!add) {
+        [center removeObserver: delegate name: NSTextStorageWillProcessEditingNotification object: self];
+        [center removeObserver: delegate name: NSTextStorageDidProcessEditingNotification object: self];
+        return;
+    }
+    if ([delegate respondsToSelector: @selector(textStorageWillProcessEditing:)])
+        [center addObserver: delegate
+                   selector: @selector(textStorageWillProcessEditing:)
+                       name: NSTextStorageWillProcessEditingNotification
+                     object: self];
+    if ([delegate respondsToSelector: @selector(textStorageDidProcessEditing:)])
+        [center addObserver: delegate
+                   selector: @selector(textStorageDidProcessEditing:)
+                       name: NSTextStorageDidProcessEditingNotification
+                     object: self];
+}
+
+- (void) setDelegate: delegate {
+    updateDelegateObservation(self, _delegate, NO);
+    _delegate = delegate;
+    updateDelegateObservation(self, _delegate, YES);
+}
+
+- (void) addLayoutManager: (NSLayoutManager *) layoutManager {
+    if (layoutManager == nil)
+        return;
+    // A subclass may have been initialized through -[NSAttributedString init],
+    // which does not reach the initializers above.
+    if (_layoutManagers == nil)
+        _layoutManagers = [NSMutableArray new];
+    if ([_layoutManagers indexOfObjectIdenticalTo: layoutManager] != NSNotFound)
+        return;
+    [_layoutManagers addObject: layoutManager];
+    [layoutManager setTextStorage: self];
+}
+
+- (void) removeLayoutManager: (NSLayoutManager *) layoutManager {
+    [_layoutManagers removeObjectIdenticalTo: layoutManager];
+}
+
+- (void) beginEditing {
+
+    if (_beginEditing == 0) {
+        _editedMask = 0;
+        NS_EXTRA(NSTextStorage, self)->_editedRange = NSMakeRange(-1, -1);
+        _changeInLength = 0;
+    }
+
+    _beginEditing++;
+}
+
+- (void) endEditing {
+    _beginEditing--;
+    if (_beginEditing == 0 && _editedMask != 0) {
+        // Prevent any change to trigger more notification
+        _beginEditing++;
+        [self processEditing];
+        _beginEditing--;
+    }
+}
+
+- (NSRange) invalidatedRange {
+    return NS_EXTRA(NSTextStorage, self)->_editedRange;
+}
+
+- (void) processEditing {
+    NSUInteger i, count;
+
+    [[NSNotificationCenter defaultCenter]
+            postNotificationName: NSTextStorageWillProcessEditingNotification
+                          object: self];
+
+    // Attribute fixing (font substitution, paragraph styles) is implemented
+    // by AppKit; without AppKit loaded the attributes are left as they are.
+    if ([self respondsToSelector: @selector(fixAttributesInRange:)])
+        [self fixAttributesInRange: NS_EXTRA(NSTextStorage, self)->_editedRange];
+
+    [[NSNotificationCenter defaultCenter]
+            postNotificationName: NSTextStorageDidProcessEditingNotification
+                          object: self];
+
+    count = [_layoutManagers count];
+    for (i = 0; i < count; i++) {
+        NSLayoutManager *layout = [_layoutManagers objectAtIndex: i];
+
+        [layout textStorage: self
+                          edited: [self editedMask]
+                           range: [self editedRange]
+                  changeInLength: [self changeInLength]
+                invalidatedRange: [self invalidatedRange]];
+    }
+}
+
+- (void) edited: (NSTextStorageEditActions) editedMask
+                 range: (NSRange) range
+        changeInLength: (NSInteger) delta
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+
+    if (_beginEditing == 0) {
+        _editedMask = editedMask;
+        _changeInLength = delta;
+        range.length += delta;
+        NS_EXTRA(NSTextStorage, self)->_editedRange = range;
+
+        // Prevent any change to trigger more notification
+        _beginEditing++;
+        [self processEditing];
+        _beginEditing--;
+    } else {
+        _editedMask |= editedMask;
+        _changeInLength += delta;
+
+        // The edited range so far and the range of this edit are both in the
+        // string as it was before this edit. Their union contains every
+        // character this edit replaced, so the change in length applies to
+        // it as a whole and the result is a range in the edited string.
+        NSRange edited = NS_EXTRA(NSTextStorage, self)->_editedRange;
+        if (edited.location != -1 || edited.length != -1)
+            range = NSUnionRange(edited, range);
+        range.length += delta;
+        NS_EXTRA(NSTextStorage, self)->_editedRange = range;
+    }
+}
+
+// QUIRK: reading font or foregroundColor gives the attribute's documented
+// default (Helvetica 12, black) when the first character has none, and nil
+// only when there are no characters. Not documented. Evidence: black-box
+// observation on macOS 26.7.3 (tier 2).
+// Test: tests/nstextstorage-font-foreground-color.m
+- (id) _firstCharacterAttribute: (NSString *) name default: (id) value {
+    if ([self length] == 0)
+        return nil;
+    id attribute = [self attribute: name atIndex: 0 effectiveRange: NULL];
+    return attribute != nil ? attribute : value;
+}
+
+// NSFont and NSColor are AppKit's, which sits above UIFoundation, so they are
+// looked up by name rather than linked to.
+- (NSFont *) font {
+    return [self _firstCharacterAttribute: NSFontAttributeName
+                                  default: [NSClassFromString(@"NSFont") fontWithName: @"Helvetica" size: 12]];
+}
+
+- (void) setFont: (NSFont *) font {
+    [self addAttribute: NSFontAttributeName
+                 value: font
+                 range: NSMakeRange(0, [self length])];
+}
+
+- (NSColor *) foregroundColor {
+    return [self _firstCharacterAttribute: NSForegroundColorAttributeName
+                                  default: [NSClassFromString(@"NSColor") blackColor]];
+}
+
+- (void) setForegroundColor: (NSColor *) color {
+    [self addAttribute: NSForegroundColorAttributeName
+                 value: color
+                 range: NSMakeRange(0, [self length])];
+}
+
+// The scripting property: the attribute runs, in order, each a text storage that is a window onto its stretch of this
+// storage (changing a run changes this storage). A run ends where -attributesAtIndex:effectiveRange: says the attributes
+// stop, so a storage that reports its attributes in pieces gives pieces. An empty storage has no runs.
+- (NSArray *) attributeRuns {
+    NSMutableArray *runs = [NSMutableArray array];
+    NSUInteger length = [self length], location = 0;
+
+    while (location < length) {
+        NSRange run;
+        [self attributesAtIndex: location effectiveRange: &run];
+        run = NSIntersectionRange(run, NSMakeRange(location, length - location));
+        if (run.length == 0)
+            run = NSMakeRange(location, 1);
+        UIFTextStorageAttributeRun *piece = [[UIFTextStorageAttributeRun alloc] initWithTextStorage: self range: run];
+        [runs addObject: piece];
+        [piece release];
+        location = NSMaxRange(run);
+    }
+    return runs;
+}
+
+// QUIRK: setting the attribute runs has no effect. Not documented. Evidence (tier 2): black-box observation on macOS 26.7.3
+// and Mac OS X 10.14.4 (x86_64): after -setAttributeRuns: (and after setValue:forKey: with the key attributeRuns) with the
+// runs of another storage, an attributed string, a plain string or an empty array, the storage kept its text and attributes
+// and nothing was raised.
+// Test: tests/src/uifoundation_text_storage_attribute_runs.m
+- (void) setAttributeRuns: (NSArray *) runs {
 }
 
 @end

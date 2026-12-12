@@ -18,7 +18,23 @@
 */
 
 #include <Foundation/Foundation.h>
+#include <QuartzCore/CATransform3D.h>
 
 @interface SCNCamera : NSObject
+{
+    double _fieldOfView;
+    double _zNear;
+    double _zFar;
+    double _orthographicScale;
+    BOOL _usesOrthographicProjection;
+    CATransform3D _projectionTransform;
+}
+
+@property (nonatomic) double fieldOfView;
+@property (nonatomic) double zNear;
+@property (nonatomic) double zFar;
+@property (nonatomic) double orthographicScale;
+@property (nonatomic) BOOL usesOrthographicProjection;
+@property (nonatomic) CATransform3D projectionTransform;
 
 @end

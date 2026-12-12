@@ -12,13 +12,16 @@ typedef OSType EventParamName;
 typedef OSType EventParamType;
 
 void GetKeys(KeyMap theKeys);
+
+// Time since system startup in ticks of 1/60 second.
+UInt32 TickCount(void);
 void FlushEvents(EventMask a, EventMask b);
 
 OSStatus SetEventMask(EventMask a);
-OSStatus SetEventParameter(EventRef a, EventParamName b, EventParamType c, UInt32 d, const void * e);
 
 
 extern UInt8 LMGetKbdType(void);
+extern UInt8 LMGetKbdLast(void);
 
 enum {
   kVK_ANSI_A                    = 0x00,
@@ -95,6 +98,7 @@ enum {
   kVK_Space                     = 0x31,
   kVK_Delete                    = 0x33,
   kVK_Escape                    = 0x35,
+  kVK_RightCommand              = 0x36,
   kVK_Command                   = 0x37,
   kVK_Shift                     = 0x38,
   kVK_CapsLock                  = 0x39,
@@ -139,8 +143,25 @@ enum {
   kVK_UpArrow                   = 0x7E
 };
 
+// keys found only on ISO keyboards
+enum {
+  kVK_ISO_Section               = 0x0A
+};
+
+// keys found only on JIS keyboards
+enum {
+  kVK_JIS_Yen                   = 0x5D,
+  kVK_JIS_Underscore            = 0x5E,
+  kVK_JIS_KeypadComma           = 0x5F,
+  kVK_JIS_Eisu                  = 0x66,
+  kVK_JIS_Kana                  = 0x68
+};
+
 typedef UInt16 EventModifiers;
 
+// Apple's Events.h lays this out with 2-byte packing; apps pass EventRecords built with that layout. 32-bit: message
+// at 2, when at 6, where at 10, modifiers at 14, size 16. LP64: unsigned long is 8 bytes (modifiers at 18, size 20).
+#pragma pack(push, 2)
 typedef struct EventRecord {
   EventKind what;
   unsigned long message;
@@ -148,6 +169,132 @@ typedef struct EventRecord {
   Point where;
   EventModifiers modifiers;
 } EventRecord;
+#pragma pack(pop)
+
+// Event masks (WaitNextEvent, EventAvail, FlushEvents)
+enum {
+  mDownMask = 1 << 1,
+  mUpMask = 1 << 2,
+  keyDownMask = 1 << 3,
+  keyUpMask = 1 << 4,
+  autoKeyMask = 1 << 5,
+  updateMask = 1 << 6,
+  diskMask = 1 << 7,
+  activMask = 1 << 8,
+  networkMask = 1 << 10,
+  driverMask = 1 << 11,
+  app1Mask = 1 << 12,
+  app2Mask = 1 << 13,
+  app3Mask = 1 << 14,
+  app4Mask = 1 << 15,
+  highLevelEventMask = 0x0400,
+  osMask = 0x8000,
+  everyEvent = 0xFFFF
+};
+
+enum {
+  nullEvent = 0,
+  mouseDown = 1,
+  mouseUp = 2,
+  keyDown = 3,
+  keyUp = 4,
+  autoKey = 5,
+  updateEvt = 6,
+  diskEvt = 7,
+  activateEvt = 8,
+  osEvt = 15,
+  kHighLevelEvent = 23,
+};
+
+enum {
+  activeFlag = 1 << 0,
+  btnState = 1 << 7,
+  cmdKey = 1 << 8,
+  shiftKey = 1 << 9,
+  alphaLock = 1 << 10,
+  optionKey = 1 << 11,
+  controlKey = 1 << 12,
+  rightShiftKey = 1 << 13,
+  rightOptionKey = 1 << 14,
+  rightControlKey = 1 << 15,
+};
+
+enum {
+  charCodeMask = 0x000000FF,
+  keyCodeMask = 0x0000FF00,
+};
+
+// Deprecated. Returns true if the key code of `event` (bits 8-15 of the message) belongs to a
+// key that produces the character in the low byte of `test`, as the current layout (US here)
+// maps it with the event's Option/Control state. The event kind, Command, Shift and Caps Lock
+// do not matter, and neither does the character in the message. Not a Carbon event-queue call.
+Boolean IsCmdChar(const EventRecord* event, short test);
+// Deprecated. Translates a key code (virtual key in bits 0-6, key-up flag in bit 7, the high byte of
+// the event modifiers in bits 8-15) with the 'KCHR' data transData, usually the block returned by
+// GetScriptManagerVariable(smKCHRCache). The result has the first character in bits 16-23 (only for
+// an accent followed by a character that does not combine with it) and the character in bits 0-7;
+// *state holds the dead-key state, 0 when no accent is pending.
+UInt32 KeyTranslate(const void* transData, UInt16 keycode, UInt32* state);
+// The character codes of the keys that do not produce a printable character
+enum {
+	kNullCharCode = 0,
+	kHomeCharCode = 1,
+	kEnterCharCode = 3,
+	kEndCharCode = 4,
+	kHelpCharCode = 5,
+	kBellCharCode = 7,
+	kBackspaceCharCode = 8,
+	kTabCharCode = 9,
+	kLineFeedCharCode = 10,
+	kVerticalTabCharCode = 11,
+	kPageUpCharCode = 11,
+	kFormFeedCharCode = 12,
+	kPageDownCharCode = 12,
+	kReturnCharCode = 13,
+	kFunctionKeyCharCode = 16,
+	kCommandCharCode = 17,
+	kCheckCharCode = 18,
+	kDiamondCharCode = 19,
+	kAppleLogoCharCode = 20,
+	kEscapeCharCode = 27,
+	kClearCharCode = 27,
+	kLeftArrowCharCode = 28,
+	kRightArrowCharCode = 29,
+	kUpArrowCharCode = 30,
+	kDownArrowCharCode = 31,
+	kSpaceCharCode = 32,
+	kDeleteCharCode = 127,
+	kBulletCharCode = 165,
+	kNonBreakingSpaceCharCode = 202
+};
+
+// Returns true if a Command-period or Escape is pending in the event queue.
+Boolean CheckEventQueueForUserCancel(void);
+
+#ifndef __LP64__
+// The classic Event Manager (32-bit only): events one at a time as EventRecords. (The region of WaitNextEvent() is
+// declared as the pointer it is: QuickDraw's header is not included here, as the window system backends that
+// only want the key codes of this header also include the headers of X11, which QuickDraw's clash with.)
+Boolean GetNextEvent(EventMask eventMask, EventRecord* theEvent);
+Boolean WaitNextEvent(EventMask eventMask, EventRecord* theEvent, UInt32 sleep, void* mouseRgn);
+Boolean EventAvail(EventMask eventMask, EventRecord* theEvent);
+OSErr PostEvent(EventKind eventNum, UInt32 eventMsg);
+Boolean Button(void);
+Boolean StillDown(void);
+Boolean WaitMouseUp(void);
+void GetMouse(Point* mouseLoc);
+void GetGlobalMouse(Point* globalMouse);
+UInt32 GetDblTime(void);
+UInt32 GetCaretTime(void);
+
+// The osEvt message: the high byte tells suspend or resume, mouse moved
+enum {
+  suspendResumeMessage = 1,
+  mouseMovedMessage = 0xFA,
+  resumeFlag = 1,
+  convertClipboardFlag = 2
+};
+#endif
 
 #ifdef __cplusplus
 }

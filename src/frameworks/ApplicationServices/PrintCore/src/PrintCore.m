@@ -617,18 +617,6 @@ void* PMCopyPPDData(void)
     return NULL;
 }
 
-void* PMCopyPageFormat(void)
-{
-    if (verbose) puts("STUB: PMCopyPageFormat called");
-    return NULL;
-}
-
-void* PMCopyPrintSettings(void)
-{
-    if (verbose) puts("STUB: PMCopyPrintSettings called");
-    return NULL;
-}
-
 void* PMCopyUserDefaultPaperSize(void)
 {
     if (verbose) puts("STUB: PMCopyUserDefaultPaperSize called");
@@ -647,27 +635,9 @@ void* PMCreateGenericPrinter(void)
     return NULL;
 }
 
-void* PMCreatePageFormat(void)
-{
-    if (verbose) puts("STUB: PMCreatePageFormat called");
-    return NULL;
-}
-
-void* PMCreatePageFormatWithPMPaper(void)
-{
-    if (verbose) puts("STUB: PMCreatePageFormatWithPMPaper called");
-    return NULL;
-}
-
 void* PMCreatePaperInfoTicketFromPPDPaperName(void)
 {
     if (verbose) puts("STUB: PMCreatePaperInfoTicketFromPPDPaperName called");
-    return NULL;
-}
-
-void* PMCreatePrintSettings(void)
-{
-    if (verbose) puts("STUB: PMCreatePrintSettings called");
     return NULL;
 }
 
@@ -680,12 +650,6 @@ void* PMCreatePrinter(void)
 void* PMCreateProxy(void)
 {
     if (verbose) puts("STUB: PMCreateProxy called");
-    return NULL;
-}
-
-void* PMCreateSession(void)
-{
-    if (verbose) puts("STUB: PMCreateSession called");
     return NULL;
 }
 
@@ -773,78 +737,6 @@ void* PMFlattenPrintSettingsToURL(void)
     return NULL;
 }
 
-void* PMGetAdjustedPageRect(void)
-{
-    if (verbose) puts("STUB: PMGetAdjustedPageRect called");
-    return NULL;
-}
-
-void* PMGetAdjustedPaperRect(void)
-{
-    if (verbose) puts("STUB: PMGetAdjustedPaperRect called");
-    return NULL;
-}
-
-void* PMGetCollate(void)
-{
-    if (verbose) puts("STUB: PMGetCollate called");
-    return NULL;
-}
-
-void* PMGetCopies(void)
-{
-    if (verbose) puts("STUB: PMGetCopies called");
-    return NULL;
-}
-
-void* PMGetDuplex(void)
-{
-    if (verbose) puts("STUB: PMGetDuplex called");
-    return NULL;
-}
-
-void* PMGetFirstPage(void)
-{
-    if (verbose) puts("STUB: PMGetFirstPage called");
-    return NULL;
-}
-
-void* PMGetLastPage(void)
-{
-    if (verbose) puts("STUB: PMGetLastPage called");
-    return NULL;
-}
-
-void* PMGetOrientation(void)
-{
-    if (verbose) puts("STUB: PMGetOrientation called");
-    return NULL;
-}
-
-void* PMGetPageFormatExtendedData(void)
-{
-    if (verbose) puts("STUB: PMGetPageFormatExtendedData called");
-    return NULL;
-}
-
-void* PMGetPageFormatPaper(void)
-{
-    if (verbose) puts("STUB: PMGetPageFormatPaper called");
-    return NULL;
-}
-
-void* PMGetPageRange(void)
-{
-    if (verbose) puts("STUB: PMGetPageRange called");
-    return NULL;
-}
-
-void* PMGetPrintSettingsExtendedData(void)
-{
-    if (verbose) puts("STUB: PMGetPrintSettingsExtendedData called");
-    return NULL;
-}
-
 void* PMGetPrinterModel(void)
 {
     if (verbose) puts("STUB: PMGetPrinterModel called");
@@ -854,24 +746,6 @@ void* PMGetPrinterModel(void)
 void* PMGetReverseOrder(void)
 {
     if (verbose) puts("STUB: PMGetReverseOrder called");
-    return NULL;
-}
-
-void* PMGetScale(void)
-{
-    if (verbose) puts("STUB: PMGetScale called");
-    return NULL;
-}
-
-void* PMGetUnadjustedPageRect(void)
-{
-    if (verbose) puts("STUB: PMGetUnadjustedPageRect called");
-    return NULL;
-}
-
-void* PMGetUnadjustedPaperRect(void)
-{
-    if (verbose) puts("STUB: PMGetUnadjustedPaperRect called");
     return NULL;
 }
 
@@ -917,18 +791,6 @@ void* PMPageFormatComputeAdjustedRectsWithPrinter(void)
     return NULL;
 }
 
-void* PMPageFormatCreateDataRepresentation(void)
-{
-    if (verbose) puts("STUB: PMPageFormatCreateDataRepresentation called");
-    return NULL;
-}
-
-void* PMPageFormatCreateWithDataRepresentation(void)
-{
-    if (verbose) puts("STUB: PMPageFormatCreateWithDataRepresentation called");
-    return NULL;
-}
-
 void* PMPageFormatGetPrinterID(void)
 {
     if (verbose) puts("STUB: PMPageFormatGetPrinterID called");
@@ -947,12 +809,6 @@ void* PMPaperCopyUserPrefs(void)
     return NULL;
 }
 
-void* PMPaperCreateCustom(void)
-{
-    if (verbose) puts("STUB: PMPaperCreateCustom called");
-    return NULL;
-}
-
 void* PMPaperCreateFromPaperInfo(void)
 {
     if (verbose) puts("STUB: PMPaperCreateFromPaperInfo called");
@@ -965,63 +821,15 @@ void* PMPaperCreateInternal(void)
     return NULL;
 }
 
-void* PMPaperCreateLocalizedName(void)
-{
-    if (verbose) puts("STUB: PMPaperCreateLocalizedName called");
-    return NULL;
-}
-
 void* PMPaperCreatePMTicketRef(void)
 {
     if (verbose) puts("STUB: PMPaperCreatePMTicketRef called");
     return NULL;
 }
 
-void* PMPaperGetHeight(void)
-{
-    if (verbose) puts("STUB: PMPaperGetHeight called");
-    return NULL;
-}
-
-void* PMPaperGetID(void)
-{
-    if (verbose) puts("STUB: PMPaperGetID called");
-    return NULL;
-}
-
-void* PMPaperGetMargins(void)
-{
-    if (verbose) puts("STUB: PMPaperGetMargins called");
-    return NULL;
-}
-
 void* PMPaperGetName(void)
 {
     if (verbose) puts("STUB: PMPaperGetName called");
-    return NULL;
-}
-
-void* PMPaperGetPPDPaperName(void)
-{
-    if (verbose) puts("STUB: PMPaperGetPPDPaperName called");
-    return NULL;
-}
-
-void* PMPaperGetPrinterID(void)
-{
-    if (verbose) puts("STUB: PMPaperGetPrinterID called");
-    return NULL;
-}
-
-void* PMPaperGetWidth(void)
-{
-    if (verbose) puts("STUB: PMPaperGetWidth called");
-    return NULL;
-}
-
-void* PMPaperIsCustom(void)
-{
-    if (verbose) puts("STUB: PMPaperIsCustom called");
     return NULL;
 }
 
@@ -1064,42 +872,6 @@ void* PMPrintSettingsCopyAsDictionary(void)
 void* PMPrintSettingsCopyKeys(void)
 {
     if (verbose) puts("STUB: PMPrintSettingsCopyKeys called");
-    return NULL;
-}
-
-void* PMPrintSettingsCreateDataRepresentation(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsCreateDataRepresentation called");
-    return NULL;
-}
-
-void* PMPrintSettingsCreateWithDataRepresentation(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsCreateWithDataRepresentation called");
-    return NULL;
-}
-
-void* PMPrintSettingsGetJobName(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsGetJobName called");
-    return NULL;
-}
-
-void* PMPrintSettingsGetValue(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsGetValue called");
-    return NULL;
-}
-
-void* PMPrintSettingsSetJobName(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsSetJobName called");
-    return NULL;
-}
-
-void* PMPrintSettingsSetValue(void)
-{
-    if (verbose) puts("STUB: PMPrintSettingsSetValue called");
     return NULL;
 }
 
@@ -1307,12 +1079,6 @@ void* PMPrinterGetDriverReleaseInfo(void)
     return NULL;
 }
 
-void* PMPrinterGetID(void)
-{
-    if (verbose) puts("STUB: PMPrinterGetID called");
-    return NULL;
-}
-
 void* PMPrinterGetIconData(void)
 {
     if (verbose) puts("STUB: PMPrinterGetIconData called");
@@ -1361,21 +1127,9 @@ void* PMPrinterGetMimeTypes(void)
     return NULL;
 }
 
-void* PMPrinterGetName(void)
-{
-    if (verbose) puts("STUB: PMPrinterGetName called");
-    return NULL;
-}
-
 void* PMPrinterGetOutputResolution(void)
 {
     if (verbose) puts("STUB: PMPrinterGetOutputResolution called");
-    return NULL;
-}
-
-void* PMPrinterGetPaperList(void)
-{
-    if (verbose) puts("STUB: PMPrinterGetPaperList called");
     return NULL;
 }
 
@@ -1424,12 +1178,6 @@ void* PMPrinterIsAllowed(void)
 void* PMPrinterIsClass(void)
 {
     if (verbose) puts("STUB: PMPrinterIsClass called");
-    return NULL;
-}
-
-void* PMPrinterIsDefault(void)
-{
-    if (verbose) puts("STUB: PMPrinterIsDefault called");
     return NULL;
 }
 
@@ -1637,18 +1385,6 @@ void* PMPrinterWritePostScriptToURL(void)
     return NULL;
 }
 
-void* PMRelease(void)
-{
-    if (verbose) puts("STUB: PMRelease called");
-    return NULL;
-}
-
-void* PMRetain(void)
-{
-    if (verbose) puts("STUB: PMRetain called");
-    return NULL;
-}
-
 void* PMServerCopyJobLog(void)
 {
     if (verbose) puts("STUB: PMServerCopyJobLog called");
@@ -1685,21 +1421,9 @@ void* PMServerPrinterListHasChanged(void)
     return NULL;
 }
 
-void* PMSessionBeginCGDocumentNoDialog(void)
-{
-    if (verbose) puts("STUB: PMSessionBeginCGDocumentNoDialog called");
-    return NULL;
-}
-
 void* PMSessionBeginDocumentNoDialogPrivate(void)
 {
     if (verbose) puts("STUB: PMSessionBeginDocumentNoDialogPrivate called");
-    return NULL;
-}
-
-void* PMSessionBeginPageNoDialog(void)
-{
-    if (verbose) puts("STUB: PMSessionBeginPageNoDialog called");
     return NULL;
 }
 
@@ -1739,51 +1463,9 @@ void* PMSessionCopyDefaultOutputIntentWithColorSyncProfiles(void)
     return NULL;
 }
 
-void* PMSessionCopyDestinationFormat(void)
-{
-    if (verbose) puts("STUB: PMSessionCopyDestinationFormat called");
-    return NULL;
-}
-
-void* PMSessionCopyDestinationLocation(void)
-{
-    if (verbose) puts("STUB: PMSessionCopyDestinationLocation called");
-    return NULL;
-}
-
-void* PMSessionCopyOutputFormatList(void)
-{
-    if (verbose) puts("STUB: PMSessionCopyOutputFormatList called");
-    return NULL;
-}
-
 void* PMSessionCreateCurrentPrinterColorSpace(void)
 {
     if (verbose) puts("STUB: PMSessionCreateCurrentPrinterColorSpace called");
-    return NULL;
-}
-
-void* PMSessionCreatePageFormatList(void)
-{
-    if (verbose) puts("STUB: PMSessionCreatePageFormatList called");
-    return NULL;
-}
-
-void* PMSessionCreatePrinterList(void)
-{
-    if (verbose) puts("STUB: PMSessionCreatePrinterList called");
-    return NULL;
-}
-
-void* PMSessionDefaultPageFormat(void)
-{
-    if (verbose) puts("STUB: PMSessionDefaultPageFormat called");
-    return NULL;
-}
-
-void* PMSessionDefaultPrintSettings(void)
-{
-    if (verbose) puts("STUB: PMSessionDefaultPrintSettings called");
     return NULL;
 }
 
@@ -1811,30 +1493,6 @@ void* PMSessionEnablePrinterPresetsPrivate(void)
     return NULL;
 }
 
-void* PMSessionEndDocumentNoDialog(void)
-{
-    if (verbose) puts("STUB: PMSessionEndDocumentNoDialog called");
-    return NULL;
-}
-
-void* PMSessionEndPageNoDialog(void)
-{
-    if (verbose) puts("STUB: PMSessionEndPageNoDialog called");
-    return NULL;
-}
-
-void* PMSessionError(void)
-{
-    if (verbose) puts("STUB: PMSessionError called");
-    return NULL;
-}
-
-void* PMSessionGetCGGraphicsContext(void)
-{
-    if (verbose) puts("STUB: PMSessionGetCGGraphicsContext called");
-    return NULL;
-}
-
 void* PMSessionGetColorMatchingMode(void)
 {
     if (verbose) puts("STUB: PMSessionGetColorMatchingMode called");
@@ -1850,24 +1508,6 @@ void* PMSessionGetColorMatchingMode2(void)
 void* PMSessionGetColorMatchingModeLock(void)
 {
     if (verbose) puts("STUB: PMSessionGetColorMatchingModeLock called");
-    return NULL;
-}
-
-void* PMSessionGetCurrentPrinter(void)
-{
-    if (verbose) puts("STUB: PMSessionGetCurrentPrinter called");
-    return NULL;
-}
-
-void* PMSessionGetDataFromSession(void)
-{
-    if (verbose) puts("STUB: PMSessionGetDataFromSession called");
-    return NULL;
-}
-
-void* PMSessionGetDestinationType(void)
-{
-    if (verbose) puts("STUB: PMSessionGetDestinationType called");
     return NULL;
 }
 
@@ -1925,21 +1565,9 @@ void* PMSessionSetCurrentPMPrinter(void)
     return NULL;
 }
 
-void* PMSessionSetDataInSession(void)
-{
-    if (verbose) puts("STUB: PMSessionSetDataInSession called");
-    return NULL;
-}
-
 void* PMSessionSetDefaultButtonTitleCFString(void)
 {
     if (verbose) puts("STUB: PMSessionSetDefaultButtonTitleCFString called");
-    return NULL;
-}
-
-void* PMSessionSetDestination(void)
-{
-    if (verbose) puts("STUB: PMSessionSetDestination called");
     return NULL;
 }
 
@@ -1967,87 +1595,15 @@ void* PMSessionSetPrintingDialogTitleCFString(void)
     return NULL;
 }
 
-void* PMSessionValidatePageFormat(void)
-{
-    if (verbose) puts("STUB: PMSessionValidatePageFormat called");
-    return NULL;
-}
-
-void* PMSessionValidatePrintSettings(void)
-{
-    if (verbose) puts("STUB: PMSessionValidatePrintSettings called");
-    return NULL;
-}
-
-void* PMSetCollate(void)
-{
-    if (verbose) puts("STUB: PMSetCollate called");
-    return NULL;
-}
-
-void* PMSetCopies(void)
-{
-    if (verbose) puts("STUB: PMSetCopies called");
-    return NULL;
-}
-
 void* PMSetCopyCollate(void)
 {
     if (verbose) puts("STUB: PMSetCopyCollate called");
     return NULL;
 }
 
-void* PMSetDuplex(void)
-{
-    if (verbose) puts("STUB: PMSetDuplex called");
-    return NULL;
-}
-
-void* PMSetFirstPage(void)
-{
-    if (verbose) puts("STUB: PMSetFirstPage called");
-    return NULL;
-}
-
-void* PMSetLastPage(void)
-{
-    if (verbose) puts("STUB: PMSetLastPage called");
-    return NULL;
-}
-
-void* PMSetOrientation(void)
-{
-    if (verbose) puts("STUB: PMSetOrientation called");
-    return NULL;
-}
-
-void* PMSetPageFormatExtendedData(void)
-{
-    if (verbose) puts("STUB: PMSetPageFormatExtendedData called");
-    return NULL;
-}
-
-void* PMSetPageRange(void)
-{
-    if (verbose) puts("STUB: PMSetPageRange called");
-    return NULL;
-}
-
-void* PMSetPrintSettingsExtendedData(void)
-{
-    if (verbose) puts("STUB: PMSetPrintSettingsExtendedData called");
-    return NULL;
-}
-
 void* PMSetReverseOrder(void)
 {
     if (verbose) puts("STUB: PMSetReverseOrder called");
-    return NULL;
-}
-
-void* PMSetScale(void)
-{
-    if (verbose) puts("STUB: PMSetScale called");
     return NULL;
 }
 

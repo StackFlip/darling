@@ -18,102 +18,79 @@
 */
 
 #include <HIToolbox/CarbonEventsCore.h>
+#include "HIToolboxInternal.h"
+#include <CoreGraphics/CGEvent.h>
+#include <CoreGraphics/CGEventSource.h>
 
-#include <stdlib.h>
-#include <stdio.h>
+// The Carbon modifier bits (the bits above the low byte of EventModifiers) that correspond to the CGEventFlags
+UInt32 _HIModifiersFromCGEventFlags(CGEventFlags flags)
+{
+    UInt32 modifiers = 0;
 
-static int verbose = 0;
-
-__attribute__((constructor))
-static void initme(void) {
-    verbose = getenv("STUB_VERBOSE") != NULL;
+    if (flags & kCGEventFlagMaskCommand)
+        modifiers |= 1 << 8;     // cmdKey
+    if (flags & kCGEventFlagMaskShift)
+        modifiers |= 1 << 9;     // shiftKey
+    if (flags & kCGEventFlagMaskAlphaShift)
+        modifiers |= 1 << 10;    // alphaLock
+    if (flags & kCGEventFlagMaskAlternate)
+        modifiers |= 1 << 11;    // optionKey
+    if (flags & kCGEventFlagMaskControl)
+        modifiers |= 1 << 12;    // controlKey
+    return modifiers;
 }
 
-OSStatus CallNextEventHandler(EventHandlerCallRef a, EventRef b)
+UInt32 GetCurrentKeyModifiers(void)
 {
-    if (verbose) puts("STUB: CallNextEventHandler called");
-	return 0;
+    return _HIModifiersFromCGEventFlags(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
 }
 
-OSStatus CreateEvent(CFAllocatorRef a, OSType b, UInt32 c, EventTime d, EventAttributes e, EventRef* f)
+// The modifiers of the event being dispatched if it comes from a CGEvent, else the ones now
+UInt32 GetCurrentEventKeyModifiers(void)
 {
-    if (verbose) puts("STUB: CreateEvent called");
-	return 0;
+    EventRef current = GetCurrentEvent();
+    CGEventRef cgEvent = current ? CopyEventCGEvent(current) : NULL;
+
+    if (cgEvent)
+    {
+        UInt32 modifiers = _HIModifiersFromCGEventFlags(CGEventGetFlags(cgEvent));
+        CFRelease(cgEvent);
+        return modifiers;
+    }
+    return GetCurrentKeyModifiers();
 }
 
-OSType GetEventClass(EventRef a)
+// One bit for each mouse button that is down, the primary button in the lowest bit
+UInt32 GetCurrentButtonState(void)
 {
-    if (verbose) puts("STUB: GetEventClass called");
-	return 0;
+    UInt32 buttons = 0;
+
+    for (int button = 0; button < 8; button++)
+    {
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, (CGMouseButton) button))
+            buttons |= 1u << button;
+    }
+    return buttons;
 }
 
-UInt32 GetEventKind(EventRef a)
+UInt32 GetCurrentEventButtonState(void)
 {
-    if (verbose) puts("STUB: GetEventKind called");
-	return 0;
+    return GetCurrentButtonState();
 }
 
-OSStatus GetEventParameter(EventRef a, EventParamName b, EventParamType c, EventParamType* d, ByteCount e, ByteCount* f, void* g)
+EventTime GetCurrentEventTime(void)
 {
-    if (verbose) puts("STUB: GetEventParameter called");
-	return 0;
+    EventRef current = GetCurrentEvent();
+
+    return current ? GetEventTime(current) : _HICurrentTime();
 }
 
-EventQueueRef GetMainEventQueue()
+// Darling has no system symbolic hot keys, so no event ever matches one.
+Boolean _IsSymbolicHotKeyEvent(EventRef inEvent, UInt32* outHotKeyCode, Boolean* outEnabled)
 {
-    if (verbose) puts("STUB: GetMainEventQueue called");
-	return 0;
-}
-
-OSStatus InstallEventHandler(EventTargetRef a, EventHandlerUPP b, ItemCount c, const EventTypeSpec* d, void* e, EventHandlerRef* f)
-{
-    if (verbose) puts("STUB: InstallEventHandler called");
-	return 0;
-}
-
-EventHandlerUPP NewEventHandlerUPP(EventHandlerProcPtr a)
-{
-    if (verbose) puts("STUB: NewEventHandlerUPP called");
-	return (EventHandlerUPP)0;
-}
-
-OSStatus PostEventToQueue(EventQueueRef a, EventRef b, EventPriority c)
-{
-    if (verbose) puts("STUB: PostEventToQueue called");
-	return 0;
-}
-
-OSStatus ReceiveNextEvent(ItemCount a, const EventTypeSpec* b, EventTimeout c, Boolean d, EventRef* e)
-{
-    if (verbose) puts("STUB: ReceiveNextEvent called");
-	return 0;
-}
-
-void ReleaseEvent(EventRef a)
-{
-    if (verbose) puts("STUB: ReleaseEvent called");
-}
-
-OSStatus RemoveEventHandler(EventHandlerRef a)
-{
-    if (verbose) puts("STUB: RemoveEventHandler called");
-	return 0;
-}
-
-OSStatus SendEventToEventTarget(EventRef a, EventTargetRef b)
-{
-    if (verbose) puts("STUB: SendEventToEventTarget called");
-	return 0;
-}
-
-UInt32 GetCurrentKeyModifiers()
-{
-    if (verbose) puts("STUB: GetCurrentKeyModifiers called");
-    return (UInt32) 0;
-}
-
-EventTime GetEventTime(EventRef inEvent)
-{
-    if (verbose) puts("STUB: GetEventTime called");
-    return (double) 0;
+    if (outHotKeyCode)
+        *outHotKeyCode = 0;
+    if (outEnabled)
+        *outEnabled = false;
+    return false;
 }

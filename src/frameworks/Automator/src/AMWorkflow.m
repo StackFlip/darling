@@ -18,17 +18,66 @@
 */
 
 #import <Automator/AMWorkflow.h>
+#import <darling-stub-forwarding.h>
 
 @implementation AMWorkflow
 
+@synthesize fileURL = _fileURL;
+
+static NSError *AMWorkflowUnsupportedError(void)
+{
+    return [NSError errorWithDomain: NSCocoaErrorDomain code: NSFeatureUnsupportedError userInfo: nil];
+}
+
+- (void)dealloc
+{
+    [_fileURL release];
+    [super dealloc];
+}
+
+- (instancetype)initWithContentsOfURL:(NSURL *)fileURL error:(NSError **)outError
+{
+    if (outError != NULL)
+        *outError = AMWorkflowUnsupportedError();
+    [self release];
+    return nil;
+}
+
+- (BOOL)writeToURL:(NSURL *)fileURL error:(NSError **)outError
+{
+    if (outError != NULL)
+        *outError = AMWorkflowUnsupportedError();
+    return NO;
+}
+
+- (NSArray *)actions
+{
+    return @[];
+}
+
+- (NSArray *)loadingErrors
+{
+    return nil;
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

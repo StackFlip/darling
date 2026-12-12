@@ -18,17 +18,59 @@
 */
 
 #import <Automator/AMWorkflowController.h>
+#import <darling-stub-forwarding.h>
 
 @implementation AMWorkflowController
 
+@synthesize workflow = _workflow;
+@synthesize workflowView = _workflowView;
+@synthesize delegate = _delegate;
+
+- (void)dealloc
+{
+    [_workflow release];
+    [_workflowView release];
+    [super dealloc];
+}
+
+- (void)setRunLocally:(BOOL)runLocally
+{
+    _runLocally = runLocally;
+}
+
+- (BOOL)canRun
+{
+    return NO;
+}
+
+- (BOOL)isRunning
+{
+    return NO;
+}
+
+- (BOOL)isPaused
+{
+    return NO;
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

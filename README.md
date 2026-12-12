@@ -22,7 +22,10 @@
 
 [Website](https://darlinghq.org/) &bull;
 [Community Discord](https://discord.gg/XRD3mQA) &bull;
-[Bug Tracker](https://github.com/darlinghq/darling/issues)
+[Bug Tracker](https://github.com/darlinghq/darling/issues) &bull;
+[AppDB](https://appdb.darlinghq.org) &bull;
+[Blog](https://blog.darlinghq.org) &bull;
+[Nightly builds](https://downloads.darlinghq.org/#/nightly/)
 
 ## Introduction
 
@@ -38,6 +41,20 @@ already functional. GUI application support is in active development, backed by
 an AppKit implementation and an initial Metal backend powered by Vulkan translation.
 
 The code of Darling is licensed under [GNU GPL 3.0](https://github.com/darlinghq/darling/blob/master/LICENSE). Individual submodules may be licensed differently, as indicated within each of them.
+
+The 68k engine that runs classic Mac OS applications builds on [Moira](https://github.com/dirkwhoffmann/Moira), a Motorola 68000 to 68040 emulator by Dirk W. Hoffmann, licensed under the MIT License (its floating-point code includes excerpts of SoftFloat, BSD-3-Clause).
+
+## Sponsors
+
+Darling is made possible in part by our sponsors. Sponsors support the project either financially or by providing access to AI tools, such as LLM subscriptions or usage allowances for our developers.
+
+<p align=center>
+  <a href="https://totalhardwaredomination.uk/" title="Total Hardware Domination">
+    <img alt="Total Hardware Domination (THD Systems)" src="https://darlinghq.org/img/sponsors/thd.png" width="128">
+  </a>
+</p>
+
+Interested in sponsoring Darling? [Support us on Open Collective](https://opencollective.com/darlinghq) or [get in touch on Discord](https://discord.gg/XRD3mQA).
 
 ## Install
 
@@ -55,11 +72,28 @@ For a list of community packages, see the [Community Packages](https://docs.darl
 
 For build instructions, visit [Darling Docs](https://docs.darlinghq.org/build-instructions.html).
 
+### Swift toolchain (Combine.framework and the other Swift overlays)
+
+`Combine.framework` and the other Swift SDK overlays (`libswiftFoundation`, `libswiftDispatch`, CryptoKit and more) are built from the `src/external/swift` submodule with a Linux Swift toolchain. Without one, CMake configures with a warning, skips all of them, and the install has no `/System/Library/Frameworks/Combine.framework`: applications that link Combine then fail to start with `Library not loaded: /System/Library/Frameworks/Combine.framework/Versions/A/Combine`.
+
+- Install the Linux Swift release named in `src/external/swift/version.txt` (6.3 or newer is accepted), for example `swift-6.3.3-RELEASE-debian12.tar.gz` (`-debian12-aarch64` on aarch64) from [swift.org](https://www.swift.org/install/linux/) (the archives are at [download.swift.org](https://download.swift.org)), unpack it and configure with `-DSWIFT_TOOLCHAIN=<unpacked directory>`. Without that option, `$SWIFT_TOOLCHAIN`, `/opt/swift-*`, `/usr/local/swift*` and `PATH` are searched.
+- Initialise the `src/external/swift-foundation` and `src/external/swift-cmark` submodules, which the Foundation overlay needs.
+- `-DSWIFT_TOOLCHAIN_REQUIRED=ON` turns the warning into a configure error, for scripted and CI builds. `-DSWIFT_TOOLCHAIN=OFF` skips the overlays on purpose, without a warning.
+- The build never downloads anything: neither the toolchain nor sources. Everything it compiles is in a submodule.
+
+### SwiftUI.framework
+
+`SwiftUI.framework` is built from [OpenSwiftUI](https://github.com/OpenSwiftUIProject/OpenSwiftUI) and its support libraries, which are the submodules `src/external/OpenSwiftUI`, `OpenAttributeGraph`, `OpenRenderBox`, `OpenObservation`, `OpenCoreGraphics`, `swift-log` and `swift-runtime-headers` (Darling's changes to them are commits on their `master` branches; see `src/external/swift/overlays/OpenSwiftUI/README.md`). It needs the Swift toolchain above and a build for exactly one 64-bit architecture (x86_64 or arm64). `-DDARLING_BUILD_OPENSWIFTUI=AUTO` (the default) builds it when both are there and the submodules are checked out (`git submodule update --init --jobs 8`), and otherwise prints one line that says what is missing; `ON` makes that an error and `OFF` leaves it out.
+
+### PowerPC programs
+
+On x86_64 hosts, Darling can also run 32-bit PowerPC programs. Configure with `-DDARLING_PPC=ON -DDARLING_PPC_TOOLCHAIN=<toolchain directory> "-DDARLING_EMU_GUESTS=i386;ppc"`; both options are needed. The ppc slice of the libraries is compiled with a GCC cross toolchain: a prebuilt GCC 16.2 `powerpc-apple-darwin8` toolchain for x86_64 Linux (a vanilla GCC build, no extra patches) can be downloaded [here](https://drive.google.com/file/d/1ZdFJiaKQojiN4alG930mXuwp7lJQrL31/view?usp=drivesdk). See [PowerPC (ppc) Programs](https://docs.darlinghq.org/build-instructions.html#powerpc-ppc-programs) in the build instructions for details.
+
 ## Usage
 
 ### Prefixes
 
-Darling has support for DPREFIXes, which are very similar to WINEPREFIXes. They are virtual “chroot” environments with a macOS-like filesystem structure, where you can install software safely. The default DPREFIX location is `~/.darling`, but this can be changed by exporting an identically named environment variable. A prefix is automatically created and initialized on first use.
+Darling has support for DPREFIXes, which are very similar to WINEPREFIXes. They are virtual “chroot” environments with a macOS-like filesystem structure, where you can install software safely. The default DPREFIX location is `~/.darling`, but this can be changed by exporting an identically named environment variable set to an absolute path. A prefix is automatically created and initialized on first use.
 
 Please note that we use `overlayfs` for creating prefixes, and so we cannot support putting prefix on a filesystem like NFS or eCryptfs. In particular, the default prefix location won't work if you have an encrypted home directory.
 
@@ -107,6 +141,70 @@ Hello world
 ```
 
 Congratulations, you have just compiled and run your own Hello world application with Apple's toolchain.
+
+#### Opening files from the Linux desktop
+
+The GUI package adds Finder (Darling) and System Preferences (Darling) to the Linux applications
+menu. These launchers and the packaged disk-image handler use the default Darling prefix
+(`~/.darling`). For a custom Darling installation outside the desktop's data search path, add
+its `share` directory to `XDG_DATA_DIRS`.
+
+`darling open` opens files of the host in Darling, as `open` does inside it. A disk image is mounted by DiskImageMounter (after you accept its licence agreement, if it has one) and its window is shown in Finder:
+
+```sh
+$ darling open ~/Downloads/SomeApp.dmg
+```
+
+Darling installs a desktop entry for disk images, "Disk Image Mounter (Darling)", so that file managers offer it under "Open With". To make it what a double-click on a `.dmg` does:
+
+```sh
+$ xdg-mime default org.darlinghq.Darling.DiskImageMounter.desktop application/x-apple-diskimage
+```
+
+#### Running macOS binaries directly (optional)
+
+Darling ships a host-facing [binfmt_misc](https://www.kernel.org/doc/html/latest/admin-guide/binfmt-misc.html)
+configuration in `share/darling/binfmt/darling.conf`. It is not enabled by default: the
+`lib/binfmt.d/darling.conf` is for binaries already inside a container and must not be used on the
+host. With systemd-binfmt, opt in with:
+
+```sh
+$ sudo install -Dm644 /usr/local/share/darling/binfmt/darling.conf /etc/binfmt.d/darling-host.conf
+$ sudo systemctl restart systemd-binfmt
+```
+
+Replace `/usr/local` with your installation prefix. Do not register this file together with the
+in-container `lib/binfmt.d/darling.conf`: both match the same magics, and only one interpreter can win.
+If your distribution installed that file under `/usr/lib/binfmt.d`, remove it first. The host handler
+also serves guest `execve()` calls, so containers keep working. A 64-bit, 32-bit or fat Mach-O
+executable can now be run directly; if no container is running, the handler starts one. Remove the
+file from `/etc/binfmt.d` and restart systemd-binfmt to undo this. On a host without systemd, the same
+lines can be written to `/proc/sys/fs/binfmt_misc/register` as root.
+
+#### Desktop entries for installed apps
+
+`darling-desktop sync` creates menu entries for the GUI apps registered with LaunchServices in
+the default Darling prefix (`~/.darling`):
+
+```sh
+$ darling-desktop sync
+```
+
+Re-run sync after installing, moving or removing apps. It uses the running guest, starting it
+if needed, and writes to `$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`).
+Use `darling-desktop clean` to remove its generated entries. Both commands accept `--output-dir`
+and `--prefix`. The latter selects the Darling installation directory. Older scan-based entries
+can be removed manually from the applications directory.
+
+Generated entries start the selected bundle in a new instance. To open a document with a specific
+app, use `darling open -a`:
+
+```sh
+$ darling open -a TextEdit ~/Documents/notes.txt
+```
+
+Darling also installs generic desktop entries and shared MIME information for Mach-O executables
+and `.app` bundles so file managers can offer Darling for them.
 
 #### Working with XIP archives
 

@@ -36,7 +36,7 @@ typedef char * logmsg_t;
 typedef pid_t * pid_array_t;
 typedef mach_port_t vproc_mig_t;
 
-#if defined(job_MSG_COUNT) || defined (xpc_domain_MSG_COUNT)
+#if (defined(job_MSG_COUNT) || defined (xpc_domain_MSG_COUNT)) && !defined(DARLING_NO_LIBDISPATCH)
 /* HACK */
 #include "core.h"
 #endif
@@ -56,7 +56,11 @@ vproc_err_t _vproc_post_fork_ping(void);
 #define _audit_session_join(s) 0
 #endif
 
+#ifdef DARLING
+#define __LAUNCH_MACH_PORT_CONTEXT_T_DEFINED__ 1
+#else
 #define __LAUNCH_MACH_PORT_CONTEXT_T_DEFINED__ 0
+#endif
 
 #define SPAWN_HAS_PATH 0x0001
 #define SPAWN_HAS_WDIR 0x0002

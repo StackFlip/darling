@@ -18,3 +18,8 @@
 */
 
 #include <OSServices/IconStorage.h>
+#include <OSServices/KeychainCore.h>
+#include <OSServices/OpenTransport.h>
+#include <OSServices/OpenTransportProviders.h>
+#include <OSServices/OpenTransportProtocol.h>
+#include <OSServices/Power.h>

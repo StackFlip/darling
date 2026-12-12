@@ -1,0 +1,515 @@
+/*
+ * Copyright (C) 2026 Lubos Dolezel
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+// Graphics devices (32-bit only, as on macOS): the screens, as they are in the device list, and the device of an
+// offscreen graphics world. A screen has the depth of the display, 32 bits, and for a program of the era of 256 colors
+// the depths 8 (indexed through the color table of the device) and 16, which SetDepth switches to (see HasDepth). A device is a GDevice record behind a handle with a PixMap that describes it. The
+// device list has one entry for every active display, the main one first; GetGDevice and SetGDevice keep the current
+// device. Reference: Inside Macintosh: Imaging With QuickDraw, "Graphics Devices", and the QuickDraw Reference (Carbon).
+// What a device of this system holds was observed black-box on Mac OS X 10.14.4 (i386, tier 2); see
+// tests/src/qd_gdevice.c.
+#ifndef __LP64__
+
+#include "QDPortPrivate.h"
+#include <CoreGraphics/CGDirectDisplay.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The release of the SDK the main program was linked against, packed as 0x00MMmm00 (libdyld; 0 when it has none)
+extern uint32_t dyld_get_program_sdk_version(void);
+
+// The framebuffer of the CoreGraphics display, which a program of the era before Mac OS X 10.6 draws into (see
+// CGDisplayBaseAddress): QuickDraw tells it the depth of the screen device and the colors of its table.
+extern CGError _CGSDisplaySetFramebufferDepth(CGDirectDisplayID display, uint32_t bitsPerPixel);
+extern CGError _CGSDisplaySetFramebufferPalette(CGDirectDisplayID display, const uint32_t *rgb, uint32_t count);
+
+enum {
+#ifdef __BIG_ENDIAN__
+	kQDDisplayPixelFormat = 0x41524742,   // 'ARGB': the pixels of a display of a big-endian processor, 32 bits, alpha first in memory
+#else
+	kQDDisplayPixelFormat = 0x42475241,   // 'BGRA': the pixels of a display, 32 bits, blue first in memory
+#endif
+	// The attribute bits of gdFlags (Imaging With QuickDraw, "GDevice Attributes")
+	kQDDeviceIsColor = 1 << 0,
+	kQDDeviceNoDriver = 1 << 14,
+	kQDDeviceIsMainScreen = 1 << 11,
+	kQDDeviceIsScreen = 1 << 13,
+	kQDDeviceScreenActive = 1 << 15,
+	kQDLittle555PixelFormat = 0x4C353535,   // 'L555': 16 bits, the little-endian 1-5-5-5 of the display
+#ifdef __BIG_ENDIAN__
+	kQDScreen555PixelFormat = 16,           // k16BE555PixelFormat: the 1-5-5-5 of a big-endian processor
+#else
+	kQDScreen555PixelFormat = kQDLittle555PixelFormat,
+#endif
+	kQDClutType = 0,        // gdType values (Imaging With QuickDraw, "GDevice"): indexed, fixed colors, direct
+	kQDDirectType = 2,
+	kQDRowBytesFlag = 0x8000
+};
+
+// A device with what its handles point at: GDHandle -> master -> GDevice, gdPMap -> pixMapMaster -> pixMap.
+struct QDDevice {
+	GDevice *master;
+	GDevice device;
+	PixMapPtr pixMapMaster;
+	PixMap pixMap;
+	CTabPtr tableMaster;
+	ColorTable table;
+	CGDirectDisplayID display;   // the display of a screen device, 0 for a device of an offscreen world
+	CTabHandle clut;             // the table of the screen when it has 8 bits, made when first needed and never freed
+	short fbWidth, fbHeight, fbDepth;   // what baseAddr was asked for (a program of the era of direct screen access)
+	struct QDDevice *next;
+};
+
+static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+static struct QDDevice *gScreens;   // the device list, the main display first
+static GDHandle gCurrent;
+
+static GDHandle handleOf(struct QDDevice *d)
+{
+	return &d->master;
+}
+
+static struct QDDevice *recordOf(GDHandle h)
+{
+	return h ? (struct QDDevice *) ((char *) h - offsetof(struct QDDevice, master)) : NULL;
+}
+
+// Whether the programs of this process draw into the screen: see screensTakeOtherDepths.
+static Boolean screensTakeOtherDepths(void);
+
+// The base address of the pixels of a screen: those of the framebuffer of the CoreGraphics display for a program that was
+// linked against an SDK before 10.6 (what it draws there is shown, see CGDisplayBaseAddress), NULL otherwise (see
+// PixMap32Bit for the quirk). The pixel maps of window ports are not part of it: a window keeps its own pixels, which
+// the window system composites with the windows of the program (the framebuffer is shown behind them); on the Macs of
+// that time a window's pixel map pointed into the screen, with the window's bounds as the offset. Making the windows of
+// such a program draw into the framebuffer is not done here.
+static void describeFramebuffer(struct QDDevice *d, short width, short height)
+{
+	if (!screensTakeOtherDepths()) {
+		d->pixMap.baseAddr = NULL;
+		return;
+	}
+	if (d->pixMap.baseAddr != NULL && d->fbWidth == width && d->fbHeight == height && d->fbDepth == d->pixMap.pixelSize)
+		return;
+	d->pixMap.baseAddr = (Ptr) CGDisplayBaseAddress(d->display);
+	d->fbWidth = width;
+	d->fbHeight = height;
+	d->fbDepth = d->pixMap.pixelSize;
+	// The pixels are in memory at 32 bits of address: the pixel map of such a screen is of version 4.
+	d->pixMap.pmVersion = d->pixMap.baseAddr != NULL ? 4 : 0;
+}
+
+static void describeScreen(struct QDDevice *d)
+{
+	CGRect r = CGDisplayBounds(d->display);
+	Rect rect = {(short) r.origin.y, (short) r.origin.x, (short) (r.origin.y + r.size.height), (short) (r.origin.x + r.size.width)};
+	d->device.gdRect = rect;
+	d->pixMap.bounds = rect;
+	size_t pixels = (size_t) (rect.right - rect.left);
+	// a row of a 1-bit pixel map is a whole number of 16-bit words (Imaging With QuickDraw, bit maps)
+	size_t rowBytes = d->pixMap.pixelSize == 1 ? (pixels + 15) / 16 * 2 : pixels * (d->pixMap.pixelSize / 8);
+	d->pixMap.rowBytes = (short) (kQDRowBytesFlag | (rowBytes & 0x3FFF));
+	describeFramebuffer(d, (short) (rect.right - rect.left), (short) (rect.bottom - rect.top));
+}
+
+static struct QDDevice *newScreen(CGDirectDisplayID display, Boolean main)
+{
+	struct QDDevice *d = calloc(1, sizeof(*d));
+	if (!d)
+		return NULL;
+	d->master = &d->device;
+	d->pixMapMaster = &d->pixMap;
+	d->tableMaster = &d->table;
+	d->display = display;
+	d->device.gdRefNum = 129;
+	d->device.gdType = kQDDirectType;   // the screen is 32 bit direct
+	d->device.gdFlags = (short) (kQDDeviceScreenActive | kQDDeviceIsScreen | kQDDeviceIsColor | (main ? kQDDeviceIsMainScreen : 0));
+	d->device.gdPMap = &d->pixMapMaster;
+	d->pixMap.pmVersion = 0;
+	d->pixMap.packType = 1;
+	d->pixMap.hRes = d->pixMap.vRes = 72 << 16;
+	d->pixMap.pixelType = 16;
+	d->pixMap.pixelSize = 32;
+	d->pixMap.cmpCount = 3;
+	d->pixMap.cmpSize = 8;
+	d->pixMap.pixelFormat = kQDDisplayPixelFormat;
+	d->pixMap.pmTable = &d->tableMaster;
+	d->table.ctFlags = 0;
+	describeScreen(d);
+	return d;
+}
+
+static void buildScreens(void)
+{
+	CGDirectDisplayID ids[16];
+	uint32_t count = 0;
+	CGGetActiveDisplayList(16, ids, &count);
+	CGDirectDisplayID mainDisplay = CGMainDisplayID();
+	struct QDDevice *head = newScreen(mainDisplay, true), *tail = head;
+	for (uint32_t i = 0; head && i < count; i++) {
+		if (ids[i] == mainDisplay)
+			continue;
+		struct QDDevice *d = newScreen(ids[i], false);
+		if (!d)
+			break;
+		tail->next = d;
+		tail->device.gdNextGD = handleOf(d);
+		tail = d;
+	}
+	gScreens = head;
+}
+
+// The list of screens is made on first use and kept; the rectangles follow the displays at every call.
+static struct QDDevice *screens(void)
+{
+	pthread_mutex_lock(&gLock);
+	if (!gScreens)
+		buildScreens();
+	for (struct QDDevice *d = gScreens; d; d = d->next)
+		describeScreen(d);
+	struct QDDevice *head = gScreens;
+	pthread_mutex_unlock(&gLock);
+	return head;
+}
+
+GDHandle GetMainDevice(void)
+{
+	struct QDDevice *d = screens();
+	return d ? handleOf(d) : NULL;
+}
+
+GDHandle GetDeviceList(void)
+{
+	return GetMainDevice();
+}
+
+GDHandle GetNextDevice(GDHandle curDevice)
+{
+	return curDevice ? (*curDevice)->gdNextGD : NULL;
+}
+
+// The device of the list that has the largest part of the rectangle, in global coordinates.
+// QUIRK: a rectangle that none of the screens intersects still gives a device (not NULL as the documentation says).
+// Observed black-box on Mac OS X 10.14.4 (i386, tier 2): GetMaxDevice of a rectangle far off the one screen returns a
+// non-NULL handle; which device it is was not observed, the main one is returned here. Test:
+// tests/src/qd_gdevice.c (quirk_max_device_of_a_far_rectangle)
+GDHandle GetMaxDevice(const Rect *globalRect)
+{
+	struct QDDevice *best = screens();
+	if (!best || !globalRect)
+		return best ? handleOf(best) : NULL;
+	long bestArea = -1;
+	struct QDDevice *found = best;
+	for (struct QDDevice *d = best; d; d = d->next) {
+		Rect section;
+		long area = 0;
+		if (SectRect(globalRect, &d->device.gdRect, &section))
+			area = (long) (section.right - section.left) * (section.bottom - section.top);
+		if (area > bestArea) {
+			bestArea = area;
+			found = d;
+		}
+	}
+	return handleOf(found);
+}
+
+CGDirectDisplayID QDGetCGDirectDisplayID(GDHandle gdh)
+{
+	struct QDDevice *d = recordOf(gdh);
+	return d ? d->display : 0;
+}
+
+GDHandle DMGetFirstScreenDevice(Boolean activeOnly)
+{
+	return GetDeviceList();
+}
+
+GDHandle DMGetNextScreenDevice(GDHandle theDevice, Boolean activeOnly)
+{
+	return GetNextDevice(theDevice);
+}
+
+// Whether the attribute bit of the device is set (the attributes are the bits of gdFlags).
+Boolean TestDeviceAttribute(GDHandle gdh, short attribute)
+{
+	if (!gdh || !*gdh || attribute < 0 || attribute > 15)
+		return false;
+	return ((*gdh)->gdFlags >> attribute) & 1;
+}
+
+// ---------------------------------------------------------------- depth
+
+// Whether the screens of this process take the depths of the screens of the Mac OS X releases that had them (8, 16 and
+// 32 bits), or the 32 of the later ones. Mac OS X 10.14.4 (i386) and macOS 26.7.3 have one mode of 32 bits and nothing
+// else on the one display that was observed (tier 2), whichever SDK the program was linked against (10.5, 10.6, 10.9 and
+// 10.13 were tried on 10.14.4), so the programs linked against an SDK from 10.6 on keep seeing that. A program linked
+// against an earlier SDK (or one that records none) comes from the time when 256 colors and thousands of colors were
+// modes that games and many Carbon programs asked for, and gets those modes here (the documented behavior of HasDepth
+// and SetDepth for a screen that has them). The cut-off at 10.6 is a guess: it is the SDK that the tools of this project
+// record when none is asked for, and the first one that the programs of that time were not written for.
+// Test: tests/src/qd_device_depth_old_sdk.c
+static Boolean screensTakeOtherDepths(void)
+{
+	return dyld_get_program_sdk_version() < 0x000A0600;
+}
+
+static Boolean otherDepth(short depth)
+{
+	return depth == 1 || depth == 8 || depth == 16 || depth == 32;
+}
+
+// Whether the screen device can be set to the depth. Returns the depth when it can and 0 when it cannot (that is the
+// result of HasDepth); the flags that ask for color or grays are not looked at (observed black-box on Mac OS X 10.14.4
+// (i386, tier 2): a request for a gray device on the color screen is answered as the one for a color device is). A device
+// that is not a screen cannot change depth. Reference: Inside Macintosh: Imaging With QuickDraw, "Graphics Devices".
+// Test: tests/src/qd_device_depth.c, and for the programs that see more depths tests/src/qd_device_depth_old_sdk.c
+short HasDepth(GDHandle aDevice, short depth, short whichFlags, short flags)
+{
+	if (!aDevice || !*aDevice || !TestDeviceAttribute(aDevice, 13) || !(*aDevice)->gdPMap || !*(*aDevice)->gdPMap)
+		return 0;
+	if ((*(*aDevice)->gdPMap)->pixelSize == depth)
+		return depth;
+	return screensTakeOtherDepths() && otherDepth(depth) ? depth : 0;
+}
+
+static void pushScreenPalette(struct QDDevice *d);
+
+// The pixel description of a screen device for a depth: indexed (1 or 8 bits, the standard table of GetCTable), 1-5-5-5 (16)
+// or the 32-bit BGRA of the display.
+static void describeDepth(struct QDDevice *d, short depth)
+{
+	PixMap *pm = &d->pixMap;
+	pm->pixelSize = depth;
+	if (screensTakeOtherDepths())
+		_CGSDisplaySetFramebufferDepth(d->display, (uint32_t) depth);
+	if (depth == 8 || depth == 1) {
+		// the standard table of the depth (GetCTable(1) is white and black); the handle is kept for the life of the device
+		CTabHandle fresh = GetCTable(depth);
+		if (d->clut == NULL)
+			d->clut = fresh;
+		else if (fresh) {
+			SetHandleSize((Handle) d->clut, GetHandleSize((Handle) fresh));
+			memcpy(*d->clut, *fresh, (size_t) GetHandleSize((Handle) fresh));
+			DisposeCTable(fresh);
+		}
+		if (d->clut)
+			CTabChanged(d->clut);
+		d->device.gdType = kQDClutType;
+		pm->pixelType = 0;
+		pm->cmpCount = 1;
+		pm->cmpSize = (short) depth;
+		pm->pixelFormat = depth;
+		pm->pmTable = d->clut;
+	} else {
+		d->device.gdType = kQDDirectType;
+		pm->pixelType = 16;
+		pm->cmpCount = 3;
+		pm->cmpSize = depth == 16 ? 5 : 8;
+		pm->pixelFormat = depth == 16 ? kQDScreen555PixelFormat : kQDDisplayPixelFormat;
+		pm->pmTable = &d->tableMaster;
+	}
+	describeScreen(d);
+	pushScreenPalette(d);
+}
+
+// What a port of the display depth has for pixels, when the main screen is not at its 32 bits (see NewGWorld).
+Boolean QDDisplayPixelFormat(PixMap *pm)
+{
+	Boolean other = false;
+	pthread_mutex_lock(&gLock);
+	if (gScreens && gScreens->pixMap.pixelSize != 32) {
+		const PixMap *d = &gScreens->pixMap;
+		pm->pixelType = d->pixelType;
+		pm->pixelSize = d->pixelSize;
+		pm->cmpCount = d->cmpCount;
+		pm->cmpSize = d->cmpSize;
+		pm->pixelFormat = d->pixelFormat;
+		pm->pmTable = d->pmTable;
+		other = true;
+	}
+	pthread_mutex_unlock(&gLock);
+	return other;
+}
+
+// The colors of the table of an 8-bit screen, for the framebuffer of the display (see _CGSDisplaySetFramebufferPalette): the
+// entry of a table indexed by position is at its index, the others at the value they hold.
+static void pushScreenPalette(struct QDDevice *d)
+{
+	if (!screensTakeOtherDepths() || d->pixMap.pixelSize != 8 || !d->clut || !*d->clut)
+		return;
+	uint32_t rgb[256];
+	memset(rgb, 0, sizeof(rgb));
+	const ColorTable *ct = *d->clut;
+	unsigned n = (unsigned) ct->ctSize + 1;
+	if (n > 256)
+		n = 256;
+	for (unsigned i = 0; i < n; i++) {
+		unsigned index = (ct->ctFlags & 0x8000) ? i : (unsigned) (uint8_t) ct->ctTable[i].value;
+		rgb[index] = ((uint32_t) (ct->ctTable[i].rgb.red >> 8) << 16) | ((uint32_t) (ct->ctTable[i].rgb.green >> 8) << 8)
+			| (uint32_t) (ct->ctTable[i].rgb.blue >> 8);
+	}
+	_CGSDisplaySetFramebufferPalette(d->display, rgb, 256);
+}
+
+// The palette of a screen changed: the windows show it again with the new colors, and so does the framebuffer.
+void QDDeviceTableChanged(GDHandle gd)
+{
+	QDColorTablesChanged();
+	pthread_mutex_lock(&gLock);
+	Boolean shown = gScreens && gd == handleOf(gScreens) && gScreens->pixMap.pixelSize == 8;
+	for (struct QDDevice *s = gScreens; s; s = s->next)
+		if (handleOf(s) == gd)
+			pushScreenPalette(s);
+	pthread_mutex_unlock(&gLock);
+	if (shown)
+		QDWindowPortsFlush();
+}
+
+// Switches the screen to the depth: the device describes the new depth (and, at 8 bits, has the standard table again),
+// and the windows of the main screen, which are its ports, take the new format with their pixels kept as well as it
+// allows, and are shown again. The screen of this process only: nothing of the host display changes.
+static void switchScreenDepth(struct QDDevice *d, short depth)
+{
+	pthread_mutex_lock(&gLock);
+	Boolean changed = d->pixMap.pixelSize != depth;
+	Boolean main = d == gScreens;
+	if (changed)
+		describeDepth(d, depth);
+	PixMap format = d->pixMap;
+	pthread_mutex_unlock(&gLock);
+	if (changed && main) {
+		QDWindowPortsConvert(&format);
+		QDWindowPortsFlush();
+	}
+}
+
+// Sets the screen to the depth, as the documentation of SetDepth has it, when the program sees the depths of the screens
+// of the older releases (8, 16 and 32, see screensTakeOtherDepths).
+// QUIRK: otherwise, and for a depth that is none of those, SetDepth gives noErr on a screen whatever depth is asked for,
+// also one that HasDepth says the screen cannot take, and leaves the screen as it was. A device that is not a screen gives
+// kDMNotFoundErr. Not documented. Observed black-box on Mac OS X 10.14.4 (i386, tier 2) for the main screen with depths 7
+// and 32, and for the devices of offscreen worlds.
+// Test: tests/src/qd_device_depth.c (quirk_set_depth_on_a_screen_succeeds_and_changes_nothing)
+OSErr SetDepth(GDHandle aDevice, short depth, short whichFlags, short flags)
+{
+	if (!aDevice || !*aDevice || !TestDeviceAttribute(aDevice, 13))
+		return kDMNotFoundErr;
+	if (!screensTakeOtherDepths() || !otherDepth(depth))
+		return noErr;
+	struct QDDevice *d = NULL;
+	pthread_mutex_lock(&gLock);
+	for (struct QDDevice *s = gScreens; s && !d; s = s->next)
+		if (handleOf(s) == aDevice)
+			d = s;
+	pthread_mutex_unlock(&gLock);
+	if (d)
+		switchScreenDepth(d, depth);
+	return noErr;
+}
+
+// Whether the pixels need 32-bit addressing. The version field of a pixel map is 4 for those that do. Pixel maps of
+// graphics worlds (version 2) and of the offscreen kind in general are not.
+// QUIRK: a pixel map of version 0 whose base address is NULL (that of a screen device, which has no pixels in memory)
+// is reported as needing 32-bit addressing. Observed black-box on Mac OS X 10.14.4 (i386, tier 2): the main device's
+// pixel map gives true, the pixel maps of graphics worlds false, and a pixel map made by hand answers true for version 4,
+// and for version 0 with a NULL base address only. Test: tests/src/qd_device_depth.c (quirk_screen_pixel_map_is_32_bit)
+Boolean PixMap32Bit(PixMapHandle pmHandle)
+{
+	if (!pmHandle || !*pmHandle)
+		return false;
+	PixMapPtr pm = *pmHandle;
+	if (pm->pmVersion == 4)
+		return true;
+	return pm->pmVersion == 0 && pm->baseAddr == NULL;
+}
+
+// ---------------------------------------------------------------- the current device
+
+GDHandle GetGDevice(void)
+{
+	pthread_mutex_lock(&gLock);
+	GDHandle h = gCurrent;
+	pthread_mutex_unlock(&gLock);
+	return h ? h : GetMainDevice();
+}
+
+void SetGDevice(GDHandle gd)
+{
+	pthread_mutex_lock(&gLock);
+	gCurrent = gd;
+	pthread_mutex_unlock(&gLock);
+}
+
+// ---------------------------------------------------------------- the device of an offscreen world
+
+// The device that NewGWorld makes for a world that has none of its own (the noNewDevice flag): it describes the
+// world's pixels and has no driver.
+static GDHandle makeWorldDevice(struct QDPort *port)
+{
+	struct QDDevice *d = calloc(1, sizeof(*d));
+	if (!d)
+		return NULL;
+	d->master = &d->device;
+	d->pixMapMaster = &d->pixMap;
+	d->tableMaster = &d->table;
+	d->device.gdType = port->pixMap.pixelType == 0 ? kQDClutType : kQDDirectType;
+	d->device.gdFlags = (short) (kQDDeviceNoDriver | kQDDeviceIsColor);
+	d->device.gdRect = port->portRect;
+	d->device.gdMode = -1;
+	d->device.gdPMap = &d->pixMapMaster;
+	d->pixMap = port->pixMap;
+	d->pixMap.pmVersion = 2;
+	d->pixMap.pmTable = &d->tableMaster;
+	d->table.ctFlags = 0;
+	// The color table of an indexed world is the one of the device (SetEntries, Index2Color and Color2Index on the device
+	// work on the colors that the world's pixels have): the device describes the pixels of the world.
+	if (port->pixMap.pixelType == 0 && port->pixMap.pmTable)
+		d->pixMap.pmTable = port->pixMap.pmTable;
+	return handleOf(d);
+}
+
+GDHandle GetGWorldDevice(GWorldPtr offscreenGWorld)
+{
+	struct QDPort *p = PORT_FROM(offscreenGWorld);
+	if (p == NULL || !QDPortIsLive(p))
+		return GetGDevice();
+	if (p->isWindowPort)
+		return GetMainDevice();
+	if (!p->device)
+		p->device = makeWorldDevice(p);
+	return p->device;
+}
+
+// The world's own device is freed with it.
+void QDDeviceDispose(struct QDPort *port)
+{
+	if (port->device && !port->deviceBorrowed)
+		free(recordOf(port->device));
+	port->device = NULL;
+}
+
+// Makes the device of the world the current one when it is current (and the device of a window's port otherwise given).
+void SetGWorld(CGrafPtr port, GDHandle gdh)
+{
+	SetPort(port);
+	struct QDPort *p = PORT_FROM(port);
+	if (p && QDPortIsLive(p) && !p->isWindowPort)
+		SetGDevice(GetGWorldDevice(port));
+	else if (gdh)
+		SetGDevice(gdh);
+	else
+		SetGDevice(GetMainDevice());
+}
+
+void GetGWorld(CGrafPtr *port, GDHandle *gdh)
+{
+	if (port)
+		*port = gCurrentPort;
+	if (gdh)
+		*gdh = GetGDevice();
+}
+
+#endif /* !__LP64__ */

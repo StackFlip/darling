@@ -1,7 +1,7 @@
 /*
  This file is part of Darling.
 
- Copyright (C) 2025 Darling Developers
+ Copyright (C) 2019 Lubos Dolezel
 
  Darling is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by
@@ -17,9 +17,36 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#import <UIFoundation/NSATSTypesetter.h>
+#include <pthread.h>
+#import <AppKit/NSATSTypesetter.h>
+#import "NSTypesetter_concrete.h"
 
 @implementation NSATSTypesetter
+
+static NSATSTypesetter *sharedTypesetter = nil;
+
+static void makeSharedTypesetter(void) {
+    sharedTypesetter = [NSATSTypesetter new];
+}
+
++ (NSATSTypesetter *) sharedSystemTypesetter {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, makeSharedTypesetter);
+    return sharedTypesetter;
+}
+
+- (void) layoutGlyphsInLayoutManager: (NSLayoutManager *) layoutManager
+                startingAtGlyphIndex: (NSUInteger) startGlyphIndex
+            maxNumberOfLineFragments: (NSUInteger) maxNumLines
+                      nextGlyphIndex: (NSUInteger *) nextGlyph
+{
+    NSTypesetter_concrete *typesetter = [[NSTypesetter_concrete alloc] init];
+    [typesetter layoutGlyphsInLayoutManager: layoutManager
+                       startingAtGlyphIndex: startGlyphIndex
+                   maxNumberOfLineFragments: maxNumLines
+                             nextGlyphIndex: nextGlyph];
+    [typesetter release];
+}
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {

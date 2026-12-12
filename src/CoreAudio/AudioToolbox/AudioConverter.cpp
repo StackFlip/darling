@@ -19,6 +19,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "AudioConverter.h"
 #include "AudioConverterImpl.h"
+#include "PCMConverter.h"
 #include <CarbonCore/MacErrors.h>
 #include <stdexcept>
 #include <cstring>
@@ -71,6 +72,12 @@ OSStatus AudioConverterConvertBuffer(AudioConverterRef inAudioConverter, UInt32 
 	AudioBufferList in, out;
 	OSStatus stat;
 
+	if (!inAudioConverter)
+		return paramErr;
+
+	if (PCMConverter* pcm = ((AudioConverter*)inAudioConverter)->nativeConverter())
+		return pcm->convertBuffer(inInputDataSize, inInputData, ioOutputDataSize, outOutputData);
+
 	in.mNumberBuffers = out.mNumberBuffers = 1;
 
 	in.mBuffers[0].mNumberChannels = 2;
@@ -98,26 +105,19 @@ OSStatus AudioConverterConvertComplexBuffer(AudioConverterRef inAudioConverter, 
 	OSStatus status;
 	UInt32 dataPacketSize;
 	int64_t totalOutBytes = 0;
-	typedef OSStatus (^CallbackBlock)(AudioConverterRef audioConverter, UInt32* numberDataPackets, AudioBufferList* data, AudioStreamPacketDescription** dataPacketDescription);
-	
-	CallbackBlock callbackBlock =
-		^ OSStatus (AudioConverterRef audioConverter, UInt32* numberDataPackets, AudioBufferList* data, AudioStreamPacketDescription** dataPacketDescription)
-	{
-		const AudioBufferList *inInputData = (AudioBufferList*) inInputData;
 
-		if (dataPacketDescription)
-			*dataPacketDescription = nullptr;
-		
-		// TODO
+	if (!inAudioConverter)
+		return paramErr;
 
-		return unimpErr;
-	};
+	if (PCMConverter* pcm = ((AudioConverter*)inAudioConverter)->nativeConverter())
+		return pcm->convertComplexBuffer(inNumberPCMFrames, inInputData, outOutputData);
 
-	// Squeezing a block through a function pointer
+	// TODO: no input is supplied for the non-PCM conversion yet
 	AudioConverterComplexInputDataProc proc = [](AudioConverterRef audioConverter, UInt32* numberDataPackets, AudioBufferList* data, AudioStreamPacketDescription** dataPacketDescription, void* userData) -> OSStatus
 	{
-		CallbackBlock callbackBlock = (CallbackBlock) userData;
-		return callbackBlock(audioConverter, numberDataPackets, data, dataPacketDescription);
+		if (dataPacketDescription)
+			*dataPacketDescription = nullptr;
+		return unimpErr;
 	};
 
 	for (UInt32 i = 0; i < outOutputData->mNumberBuffers; i++)

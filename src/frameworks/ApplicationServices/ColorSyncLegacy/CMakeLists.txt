@@ -23,4 +23,11 @@ add_framework(ColorSyncLegacy
 
     DEPENDENCIES
         system
+        CoreFoundation
+        CoreServices
+        ColorSync
 )
+
+if (DARLING_PPC)
+	darling_ppc_framework(ColorSyncLegacy PARENT ApplicationServices SOURCES src/ColorSyncLegacy.c LIBRARIES CoreFoundation CoreServices ColorSync)
+endif ()

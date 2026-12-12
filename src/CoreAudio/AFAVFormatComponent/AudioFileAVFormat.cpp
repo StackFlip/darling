@@ -23,7 +23,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 extern "C" {
 #include <libavformat/avformat.h>
+#include "../FFmpegAvailability.h"
 #include <libavutil/channel_layout.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/mem.h>
 }
 
@@ -146,7 +148,7 @@ Boolean AudioFileAVFormat::IsDataFormatSupported(const AudioStreamBasicDescripti
 	// Whatever the demuxer found is supported
 	if (m_opened)
 		return true;
-	if (!m_muxer)
+	if (!m_muxer || !ffmpegContainersAvailable())
 		return false;
 
 	const AVOutputFormat* muxer = av_guess_format(m_muxer, nullptr, nullptr);
@@ -242,6 +244,9 @@ void AudioFileAVFormat::freeIO()
 
 OSStatus AudioFileAVFormat::OpenFromDataSource()
 {
+	if (!ffmpegContainersAvailable())
+		return kAudioFileUnsupportedFileTypeError;
+
 	const AVInputFormat* demuxer = av_find_input_format(m_demuxer);
 	AVFormatContext* input = avformat_alloc_context();
 	OSStatus status = kAudioFileInvalidFileError;
@@ -269,7 +274,10 @@ OSStatus AudioFileAVFormat::OpenFromDataSource()
 	SInt64 dataOffset = -1;
 	SInt64 dataEnd = -1;
 	UInt32 commonFrames = 0;
+	UInt32 lastFrames = 0;
+	SInt64 sumFrames = 0;
 	bool sameFrames = true;
+	bool fixedFrames = true; // all packets have the same length, except that the last may be shorter
 
 	const int streamIndex = (avformat_find_stream_info(input, nullptr) >= 0)
 		? av_find_best_stream(input, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) : -1;
@@ -281,6 +289,7 @@ OSStatus AudioFileAVFormat::OpenFromDataSource()
 		if (formatForCodec(stream->codecpar, &format))
 		{
 			const AVRational frameBase = { 1, stream->codecpar->sample_rate };
+			SInt64 padding = stream->codecpar->initial_padding;
 			AVPacket* packet = av_packet_alloc();
 
 			// The demuxer knows where the audio is and how it is framed, but going through
@@ -290,7 +299,17 @@ OSStatus AudioFileAVFormat::OpenFromDataSource()
 				if (packet->stream_index == streamIndex && packet->pos >= 0)
 				{
 					if (dataOffset < 0)
+					{
 						dataOffset = packet->pos;
+						// MOV demuxers can expose an edit list as leading skip samples on the first packet.
+						if (padding <= 0 && format.mFormatID == kAudioFormatMPEG4AAC)
+						{
+							decltype(AVPacketSideData::size) size = 0;
+							const uint8_t* skip = av_packet_get_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, &size);
+							if (skip && size >= 10)
+								padding = AV_RL32(skip);
+						}
+					}
 
 					UInt32 frames = 0;
 					if (packet->duration > 0)
@@ -301,7 +320,14 @@ OSStatus AudioFileAVFormat::OpenFromDataSource()
 					if (packets.empty())
 						commonFrames = frames;
 					else if (frames != commonFrames)
+					{
 						sameFrames = false;
+						// Only the last packet of a stream may be short
+						if (frames > commonFrames || lastFrames != commonFrames)
+							fixedFrames = false;
+					}
+					lastFrames = frames;
+					sumFrames += frames;
 
 					dataEnd = packet->pos + packet->size;
 
@@ -325,7 +351,45 @@ OSStatus AudioFileAVFormat::OpenFromDataSource()
 
 			if (!format.mBytesPerPacket)
 			{
-				format.mFramesPerPacket = sameFrames ? commonFrames : 0;
+				format.mFramesPerPacket = (sameFrames || fixedFrames) ? commonFrames : 0;
+
+				// The lossless formats say in the format flags how wide their samples are (1: 16 bits, 2: 20, 3: 24, 4: 32)
+				if (format.mFormatID == kAudioFormatFLAC || format.mFormatID == kAudioFormatAppleLossless)
+				{
+					const int bits = stream->codecpar->bits_per_raw_sample ? stream->codecpar->bits_per_raw_sample : stream->codecpar->bits_per_coded_sample;
+					format.mFormatFlags = bits == 16 ? 1 : bits == 20 ? 2 : bits == 24 ? 3 : bits == 32 ? 4 : 0;
+				}
+
+				// AAC in an MPEG-4 file: what the decoder needs to warm up, and the length of the sound without it
+				m_hasTableInfo = false;
+				if (format.mFormatID == kAudioFormatMPEG4AAC && format.mFramesPerPacket && strstr(m_demuxer, "mov"))
+				{
+					const SInt64 total = SInt64(packets.size()) * format.mFramesPerPacket;
+					const SInt64 valid = stream->duration != AV_NOPTS_VALUE ? av_rescale_q(stream->duration, stream->time_base, frameBase) : 0;
+
+					if (padding > 0 && padding <= INT32_MAX && valid > 0 && valid <= total - padding)
+					{
+						// The file says (an edit list)
+						m_tableInfo.mPrimingFrames = SInt32(padding);
+						m_tableInfo.mNumberValidFrames = valid;
+					}
+					else
+					{
+						// The file says nothing: the decoder's delay is the usual 2112 frames
+						m_tableInfo.mPrimingFrames = SInt32(std::min<SInt64>(2112, total));
+						m_tableInfo.mNumberValidFrames = total - m_tableInfo.mPrimingFrames;
+					}
+					m_tableInfo.mRemainderFrames = SInt32(total - m_tableInfo.mPrimingFrames - m_tableInfo.mNumberValidFrames);
+					m_hasTableInfo = true;
+				}
+				else if (!sameFrames && format.mFramesPerPacket && sumFrames > 0 && format.mFormatID != kAudioFormatMPEG4AAC)
+				{
+					// A last packet that is shorter than the others: the padding after the sound
+					m_tableInfo.mPrimingFrames = 0;
+					m_tableInfo.mNumberValidFrames = sumFrames;
+					m_tableInfo.mRemainderFrames = SInt32(std::max<SInt64>(0, SInt64(packets.size()) * format.mFramesPerPacket - sumFrames));
+					m_hasTableInfo = true;
+				}
 
 				if (stream->codecpar->extradata_size > 0)
 					m_cookie.assign(stream->codecpar->extradata, stream->codecpar->extradata + stream->codecpar->extradata_size);
@@ -382,6 +446,9 @@ OSStatus AudioFileAVFormat::startMuxer()
 {
 	if (m_output)
 		return noErr;
+
+	if (!ffmpegContainersAvailable())
+		return kAudioFileUnsupportedDataFormatError;
 
 	const AudioStreamBasicDescription& format = GetDataFormat();
 	AVFormatContext* output = nullptr;
@@ -536,6 +603,20 @@ OSStatus AudioFileAVFormat::appendPackets(UInt32 numBytes, const AudioStreamPack
 	return noErr;
 }
 
+OSStatus AudioFileAVFormat::ReadPacketData(Boolean inUseCache, UInt32* ioNumBytes, AudioStreamPacketDescription* outPacketDescriptions,
+	SInt64 inStartingPacket, UInt32* ioNumPackets, void* outBuffer)
+{
+	OSStatus status = AudioFileObject::ReadPacketData(inUseCache, ioNumBytes, outPacketDescriptions, inStartingPacket, ioNumPackets, outBuffer);
+
+	// QUIRK: reading packets up to or past the end of linear PCM audio is not an error;
+	// the packets that exist are returned, and none at all past the end.
+	// Evidence: black-box observation on macOS 26.7.3 (tier 2), for WAVE, AIFF and CAF files.
+	// Test: test_fixtures, reads at and after the end (tests/src/audiofile_pcm.c)
+	if (status == kAudioFileEndOfFileError && GetDataFormat().mFormatID == kAudioFormatLinearPCM)
+		return noErr;
+	return status;
+}
+
 OSStatus AudioFileAVFormat::WriteBytes(Boolean inUseCache, SInt64 inStartingByte, UInt32* ioNumBytes, const void* inBuffer)
 {
 	if (!CanWrite())
@@ -674,4 +755,41 @@ OSStatus AudioFileAVFormat::SetMagicCookieData(UInt32 inDataSize, const void* in
 	const uint8_t* bytes = static_cast<const uint8_t*>(inPropertyData);
 	m_cookie.assign(bytes, bytes + inDataSize);
 	return noErr;
+}
+
+OSStatus AudioFileAVFormat::GetPropertyInfo(AudioFilePropertyID inPropertyID, UInt32* outDataSize, UInt32* isWritable)
+{
+	if (inPropertyID != kAudioFilePropertyPacketTableInfo)
+		return AudioFileObject::GetPropertyInfo(inPropertyID, outDataSize, isWritable);
+	if (!m_hasTableInfo)
+		return kAudioFileUnsupportedPropertyError;
+
+	if (outDataSize)
+		*outDataSize = sizeof(AudioFilePacketTableInfo);
+	if (isWritable)
+		*isWritable = 0;
+	return noErr;
+}
+
+OSStatus AudioFileAVFormat::GetProperty(AudioFilePropertyID inPropertyID, UInt32* ioDataSize, void* outPropertyData)
+{
+	if (inPropertyID != kAudioFilePropertyPacketTableInfo)
+		return AudioFileObject::GetProperty(inPropertyID, ioDataSize, outPropertyData);
+	if (!m_hasTableInfo)
+		return kAudioFileUnsupportedPropertyError;
+	if (!ioDataSize || !outPropertyData || *ioDataSize != sizeof(AudioFilePacketTableInfo))
+		return kAudioFileBadPropertySizeError;
+
+	*static_cast<AudioFilePacketTableInfo*>(outPropertyData) = m_tableInfo;
+	return noErr;
+}
+
+OSStatus AudioFileAVFormat::GetEstimatedDuration(Float64* duration)
+{
+	if (m_hasTableInfo)
+	{
+		*duration = m_tableInfo.mNumberValidFrames / GetDataFormat().mSampleRate;
+		return noErr;
+	}
+	return AudioFileObject::GetEstimatedDuration(duration);
 }

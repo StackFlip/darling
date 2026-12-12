@@ -18,17 +18,33 @@
 */
 
 #import <ImageCaptureCore/ICScannerDevice.h>
+#import <darling-stub-forwarding.h>
+
+// The documentation gives no string values; macOS 26.7.3 and 10.14.4 report the symbol name for each of these
+// (black-box observation). Test: tests/src/imagecapturecore_constants.m
+NSString* const ICScannerStatusWarmingUp = @"ICScannerStatusWarmingUp";
+NSString* const ICScannerStatusWarmUpDone = @"ICScannerStatusWarmUpDone";
 
 @implementation ICScannerDevice
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

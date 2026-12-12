@@ -18,7 +18,19 @@
 */
 
 #include <Foundation/Foundation.h>
+#import <ModelIO/MDLVertexAttribute.h>
+#import <ModelIO/MDLVertexBufferLayout.h>
 
-@interface MDLVertexDescriptor : NSObject
+// Names of the default vertex attributes.
+FOUNDATION_EXPORT NSString * const MDLVertexAttributePosition;
+FOUNDATION_EXPORT NSString * const MDLVertexAttributeNormal;
+FOUNDATION_EXPORT NSString * const MDLVertexAttributeTangent;
+FOUNDATION_EXPORT NSString * const MDLVertexAttributeBitangent;
+FOUNDATION_EXPORT NSString * const MDLVertexAttributeTextureCoordinate;
+
+@interface MDLVertexDescriptor : NSObject <NSCopying>
+
+@property (nonatomic, retain) NSMutableArray<MDLVertexAttribute *> *attributes;
+@property (nonatomic, retain) NSMutableArray<MDLVertexBufferLayout *> *layouts;
 
 @end

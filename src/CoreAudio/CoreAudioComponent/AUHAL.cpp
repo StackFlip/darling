@@ -24,6 +24,21 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <mach/mach_time.h>
 #include <vector>
 
+// Whether id is a device of the HAL's device list
+static bool isAudioDevice(AudioDeviceID id)
+{
+	AudioObjectPropertyAddress address = { kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMaster };
+	UInt32 size = 0;
+	if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size) != noErr)
+		return false;
+
+	std::vector<AudioDeviceID> devices(size / sizeof(AudioDeviceID));
+	if (devices.empty() || AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, devices.data()) != noErr)
+		return false;
+	devices.resize(size / sizeof(AudioDeviceID));
+	return std::find(devices.begin(), devices.end(), id) != devices.end();
+}
+
 #pragma GCC visibility push(default)
 AUDIOCOMPONENT_ENTRY(AUOutputBaseFactory, AUHAL);
 #pragma GCC visibility pop
@@ -230,7 +245,19 @@ OSStatus AUHAL::Start()
 
 		// m_auhalData.open("/tmp/auhal.raw", std::ios_base::binary | std::ios_base::out);
 
-		status = setDeviceFormat(m_outputDevice, false, GetStreamFormat(kAudioUnitScope_Input, kOutputBus));
+		const CAStreamBasicDescription& client = GetStreamFormat(kAudioUnitScope_Input, kOutputBus);
+		m_convertPlayback = false;
+		status = setDeviceFormat(m_outputDevice, false, client);
+		if (status == kAudioDeviceUnsupportedFormatError)
+		{
+			// A device that takes one sample format only (interleaved float32 on PipeWire) leaves the conversion
+			// of the client's format, rate and channels kept, to the unit, as the HAL output units of macOS do.
+			CAStreamBasicDescription device = client;
+			device.mFormatFlags = kAudioFormatFlagsNativeFloatPacked;
+			device.mBitsPerChannel = 32;
+			status = setDeviceFormat(m_outputDevice, false, device);
+			m_convertPlayback = status == noErr;
+		}
 		if (status == noErr)
 			status = AudioDeviceStart(m_outputDevice, m_outputProcID);
 		if (status != noErr)
@@ -305,6 +332,27 @@ OSStatus AUHAL::SetProperty(AudioUnitPropertyID inID, AudioUnitScope inScope, Au
 {
 	switch (inID)
 	{
+		case kAudioUnitProperty_RenderQuality:
+		{
+			// The value is kept for clients that read it back; this unit renders in the device format
+			// and has no converter it could apply it to. Like the macOS HAL output units, it accepts the
+			// property in the global scope on any element, and no other scope.
+			if (inScope != kAudioUnitScope_Global)
+				return kAudioUnitErr_InvalidScope;
+			if (!inData || inDataSize == 0)
+				return kAudio_ParamError;
+			if (inDataSize != sizeof(UInt32))
+				goto InvalidPropertyValue;
+			UInt32 quality;
+			memcpy(&quality, inData, sizeof(quality));
+			// QUIRK: kRenderQuality_Max is 127, but the HAL output units store any value up to
+			// INT32_MAX, and a larger value (negative as a signed 32-bit number) puts the property
+			// back to its initial value instead of failing. Not documented. Evidence: black-box
+			// observation of AudioUnitSetProperty/GetProperty on macOS 26.7.3 and 10.14.4 (tier 2).
+			// Test: tests/src/auhal_render_quality.c (check_quirk_*)
+			m_renderQuality = quality > INT32_MAX ? kRenderQuality_Medium : quality;
+			return noErr;
+		}
 		case kAudioDevicePropertyBufferFrameSize:
 		{
 			// An input-only unit sizes its input device's IO cycle.
@@ -355,6 +403,9 @@ OSStatus AUHAL::SetProperty(AudioUnitPropertyID inID, AudioUnitScope inScope, Au
 		{
 			ca_require(inDataSize == sizeof(AudioDeviceID), InvalidPropertyValue);
 			const AudioDeviceID* dev = static_cast<const AudioDeviceID*>(inData);
+			// An ID that names no device is refused; kAudioObjectUnknown is taken. Observed on macOS 10.14.4 and
+			// 26.7.3 for the HAL, default and system output units (tests/coreaudio/test_auhal.c, testCurrentDevice).
+			ca_require(*dev == kAudioObjectUnknown || isAudioDevice(*dev), InvalidPropertyValue);
 
 			// A unit has one current device, normally set on element 0.
 			// For an input-only unit that is the capture device.
@@ -387,6 +438,14 @@ OSStatus AUHAL::GetPropertyInfo(AudioUnitPropertyID inID, AudioUnitScope inScope
 {
 	switch (inID)
 	{
+		case kAudioUnitProperty_RenderQuality:
+		{
+			if (inScope != kAudioUnitScope_Global)
+				return kAudioUnitErr_InvalidScope;
+			outDataSize = sizeof(UInt32);
+			outWritable = true;
+			return noErr;
+		}
 		case kAudioDevicePropertyBufferFrameSize:
 		{
 			outDataSize = sizeof(UInt32);
@@ -417,6 +476,12 @@ OSStatus AUHAL::GetPropertyInfo(AudioUnitPropertyID inID, AudioUnitScope inScope
 			outWritable = true;
 			return noErr;
 		}
+		case kAudioOutputUnitProperty_IsRunning:
+		{
+			outDataSize = sizeof(UInt32);
+			outWritable = false;
+			return noErr;
+		}
 	}
 	return AUBase::GetPropertyInfo(inID, inScope, inElement, outDataSize, outWritable);
 }
@@ -425,6 +490,13 @@ OSStatus AUHAL::GetProperty(AudioUnitPropertyID inID, AudioUnitScope inScope, Au
 {
 	switch (inID)
 	{
+		case kAudioUnitProperty_RenderQuality:
+		{
+			if (inScope != kAudioUnitScope_Global)
+				return kAudioUnitErr_InvalidScope;
+			memcpy(outData, &m_renderQuality, sizeof(m_renderQuality));
+			return noErr;
+		}
 		case kAudioDevicePropertyBufferFrameSize:
 		{
 			const bool input = m_enableInput && !m_enableOutput;
@@ -452,6 +524,12 @@ OSStatus AUHAL::GetProperty(AudioUnitPropertyID inID, AudioUnitScope inScope, Au
 			}
 			else
 				return kAudioUnitErr_InvalidElement;
+			return noErr;
+		}
+		case kAudioOutputUnitProperty_IsRunning:
+		{
+			UInt32 value = m_running;
+			memcpy(outData, &value, sizeof(value));
 			return noErr;
 		}
 		case kAudioOutputUnitProperty_CurrentDevice:
@@ -514,34 +592,75 @@ OSStatus AUHAL::doPlayback(const AudioTimeStamp* inNow, AudioBufferList* outOutp
 	if (outOutputData->mNumberBuffers != 1 || !frameBytes || desc.mBitsPerChannel % 8)
 		return kAudioUnitErr_FormatNotSupported;
 
-	const UInt32 nFrames = outOutputData->mBuffers[0].mDataByteSize / frameBytes;
+	// The device's frame: the client's, unless the device takes interleaved float32 only
+	const bool convert = m_convertPlayback;
+	const bool planar = (desc.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+	const UInt32 deviceFrameBytes = convert ? desc.mChannelsPerFrame * sizeof(Float32) : frameBytes;
+	const UInt32 nFrames = outOutputData->mBuffers[0].mDataByteSize / deviceFrameBytes;
 
-	if (desc.mFormatFlags & kAudioFormatFlagIsNonInterleaved)
+	if (planar || convert)
 	{
-		// The device takes interleaved data. Zeroed so that samples a callback leaves unwritten are silence.
+		// Rendered into storage of the client's format first. Zeroed so that samples a callback leaves unwritten are silence.
 		m_playbackSamples.assign(size_t(nFrames) * frameBytes, 0);
-		m_playbackBufferList.resize(offsetof(AudioBufferList, mBuffers) + desc.mChannelsPerFrame * sizeof(AudioBuffer));
+		const UInt32 buffers = planar ? desc.mChannelsPerFrame : 1;
+		m_playbackBufferList.resize(offsetof(AudioBufferList, mBuffers) + buffers * sizeof(AudioBuffer));
 
-		AudioBufferList* planar = reinterpret_cast<AudioBufferList*>(m_playbackBufferList.data());
-		planar->mNumberBuffers = desc.mChannelsPerFrame;
-		for (UInt32 c = 0; c < desc.mChannelsPerFrame; c++)
+		AudioBufferList* rendered = reinterpret_cast<AudioBufferList*>(m_playbackBufferList.data());
+		rendered->mNumberBuffers = buffers;
+		for (UInt32 c = 0; c < buffers; c++)
 		{
-			planar->mBuffers[c].mNumberChannels = 1;
-			planar->mBuffers[c].mDataByteSize = nFrames * sampleBytes;
-			planar->mBuffers[c].mData = m_playbackSamples.data() + size_t(c) * nFrames * sampleBytes;
+			rendered->mBuffers[c].mNumberChannels = planar ? 1 : desc.mChannelsPerFrame;
+			rendered->mBuffers[c].mDataByteSize = planar ? nFrames * sampleBytes : nFrames * frameBytes;
+			rendered->mBuffers[c].mData = m_playbackSamples.data() + (planar ? size_t(c) * nFrames * sampleBytes : 0);
 		}
 
-		result = GetInput(kOutputBus)->PullInputWithBufferList(flags, *inNow, kOutputBus, nFrames, planar);
+		result = GetInput(kOutputBus)->PullInputWithBufferList(flags, *inNow, kOutputBus, nFrames, rendered);
 
-		if (result == noErr)
+		uint8_t* destination = static_cast<uint8_t*>(outOutputData->mBuffers[0].mData);
+		if (result != noErr)
 		{
-			uint8_t* destination = static_cast<uint8_t*>(outOutputData->mBuffers[0].mData);
+			if (convert)
+				memset(destination, 0, outOutputData->mBuffers[0].mDataByteSize);
+		}
+		else if (!convert)
+		{
 			for (UInt32 f = 0; f < nFrames; f++)
 			{
 				for (UInt32 c = 0; c < desc.mChannelsPerFrame; c++)
 				{
 					memcpy(destination + size_t(f) * frameBytes + c * sampleBytes,
-						static_cast<const uint8_t*>(planar->mBuffers[c].mData) + size_t(f) * sampleBytes, sampleBytes);
+						static_cast<const uint8_t*>(rendered->mBuffers[c].mData) + size_t(f) * sampleBytes, sampleBytes);
+				}
+			}
+		}
+		else
+		{
+			Float32* out = reinterpret_cast<Float32*>(destination);
+			const bool isFloat = (desc.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+			for (UInt32 f = 0; f < nFrames; f++)
+			{
+				for (UInt32 c = 0; c < desc.mChannelsPerFrame; c++)
+				{
+					const uint8_t* sample = static_cast<const uint8_t*>(rendered->mBuffers[planar ? c : 0].mData)
+						+ (planar ? size_t(f) * sampleBytes : size_t(f) * frameBytes + c * sampleBytes);
+					Float32 value;
+					if (isFloat)
+					{
+						memcpy(&value, sample, sizeof(value));
+					}
+					else if (sampleBytes == 2)
+					{
+						SInt16 integer;
+						memcpy(&integer, sample, sizeof(integer));
+						value = Float32(integer) / 32768.0f;
+					}
+					else
+					{
+						SInt32 integer;
+						memcpy(&integer, sample, sizeof(integer));
+						value = Float32(double(integer) / 2147483648.0);
+					}
+					out[size_t(f) * desc.mChannelsPerFrame + c] = value;
 				}
 			}
 		}

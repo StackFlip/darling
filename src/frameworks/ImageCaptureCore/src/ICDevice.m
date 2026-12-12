@@ -18,17 +18,38 @@
 */
 
 #import <ImageCaptureCore/ICDevice.h>
+#import <darling-stub-forwarding.h>
+
+// Value observed on macOS 26 by printing the public constant (rung 4).
+ICDeviceTransport const ICTransportTypeMassStorage = @"ICTransportTypeMassStorage";
+// The documentation gives no string values; macOS 26.7.3 and 10.14.4 report the symbol name for each of these, as for
+// ICTransportTypeMassStorage above (black-box observation). Test: tests/src/imagecapturecore_constants.m
+ICDeviceTransport const ICTransportTypeUSB = @"ICTransportTypeUSB";
+ICDeviceTransport const ICTransportTypeBluetooth = @"ICTransportTypeBluetooth";
+ICDeviceTransport const ICTransportTypeTCPIP = @"ICTransportTypeTCPIP";
+ICDeviceStatus const ICStatusNotificationKey = @"ICStatusNotificationKey";
+ICDeviceStatus const ICLocalizedStatusNotificationKey = @"ICLocalizedStatusNotificationKey";
 
 @implementation ICDevice
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

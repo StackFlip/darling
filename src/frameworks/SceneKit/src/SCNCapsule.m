@@ -18,17 +18,39 @@
 */
 
 #import <SceneKit/SCNCapsule.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SCNCapsule
 
+@synthesize capRadius = _capRadius;
+@synthesize height = _height;
+
++ (instancetype)capsuleWithCapRadius:(CGFloat)capRadius height:(CGFloat)height
+{
+    SCNCapsule *capsule = [[[self alloc] init] autorelease];
+    capsule.capRadius = capRadius;
+    capsule.height = height;
+    return capsule;
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

@@ -1,19 +1,31 @@
 #import <Foundation/Foundation.h>
+#import <darling-stub-forwarding.h>
+#import "LSBundleProxy.h"
 
-// DUMMY
+// DUMMY beyond what LSBundleProxy provides: other messages are forwarded to stubs.
 
-@interface LSApplicationProxy : NSObject
+@interface LSApplicationProxy : LSBundleProxy
 @end
 
 @implementation LSApplicationProxy
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-	return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-	NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 @end
 

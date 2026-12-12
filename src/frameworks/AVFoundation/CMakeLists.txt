@@ -1,4 +1,5 @@
 project(AVFoundation)
+darling_use_pipewire()
 
 remove_sdk_framework(AVFoundation)
 
@@ -12,6 +13,15 @@ generate_sdk_framework(AVFoundation
     HEADER "include/AVFoundation"
 )
 
+# The host FFmpeg demuxes the media files (see src/AVPlaybackEngine.h). Its libraries are optional
+# host libraries: avformat, avcodec, avutil and swscale are wrapped so that this framework loads without
+# them, and playback checks for them first.
+find_package(FFmpeg REQUIRED)
+
+include_directories(
+    ${FFMPEG_INCLUDE_DIR}
+)
+
 add_framework(AVFoundation
     FAT
     CURRENT_VERSION
@@ -22,6 +32,7 @@ add_framework(AVFoundation
         src/AVPlayerLayerIntermediateLayer.m
         src/AVPlayerLayerInternal.m
         src/AVPlayerLayer.m
+        src/AVPlaybackEngine.m
         src/CMTimeAsValue.m
         src/CMTimeRangeAsValue.m
         src/CMTimeMappingAsValue.m
@@ -72,6 +83,7 @@ add_framework(AVFoundation
         src/AVPlayerItemTrack.m
         src/AVTimeFormatterInternal.m
         src/AVTimeFormatter.m
+        src/AVTime.m
         src/AVQueuePlayer.m
         src/AVQueuePlayerInternal.m
         src/AVCompositionInternal.m
@@ -114,6 +126,8 @@ add_framework(AVFoundation
         src/AVAssetWriterConfigurationState.m
         src/AVAssetWriterInternal.m
         src/AVAssetWriter.m
+        src/AVAssetWriterMux.c
+        src/AVAssetWriterPrivate.m
         src/AVAssetWriterUnknownHelper.m
         src/AVAssetWriterFigAssetWriterNotificationHandler.m
         src/AVAssetWriterWritingHelper.m
@@ -332,6 +346,9 @@ add_framework(AVFoundation
         src/AVCaptureVideoDataOutputCallbackData.m
         src/AVCaptureVideoDataOutputInternal.m
         src/AVCaptureVideoDataOutput.m
+        src/camera/DarlingCameraBackend.m
+        src/camera/DarlingCameraFrame.c
+        src/screen/DarlingScreenCaptureBackend.m
         src/AVCaptureVideoPreviewLayerInternal.m
         src/AVCaptureVideoPreviewLayer.m
         src/AVSampleBufferAudioRendererInternal.m
@@ -526,4 +543,39 @@ add_framework(AVFoundation
         system
         objc
         Foundation
+        QuartzCore
+        CoreMedia
+        CoreVideo
+        CoreGraphics
+        IOSurface
+        AudioToolbox
+        VideoToolbox
+        avformat
+        avcodec
+        avutil
+        swscale
 )
+
+# The camera and screen capture backends are internal to AVFoundation, so their C functions are not exported.
+set_source_files_properties(
+    src/camera/DarlingCameraBackend.m
+    src/camera/DarlingCameraFrame.c
+    src/screen/DarlingScreenCaptureBackend.m
+    PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden"
+)
+
+if (HAVE_PIPEWIRE)
+    target_link_libraries(AVFoundation PRIVATE darling_pipewire_client)
+endif ()
+
+# AVFAudio is a subframework of AVFoundation on Darwin, so a client that links only
+# AVFoundation still resolves the AVAudio classes. Games rely on this: Sky-Checkers
+# imports _OBJC_CLASS_$_AVAudioEngine and four siblings, names dyld expects in
+# AVFoundation, and aborts on the first one without them. They are all already
+# implemented in AVFAudio, so this only has to re-export them.
+#
+# No cycle: AVFAudio depends on system, objc and Foundation, and imports no
+# AVFoundation headers.
+if (TARGET AVFAudio)
+    reexport(AVFoundation AVFAudio ${CMAKE_CURRENT_BINARY_DIR}/../AVFAudio/AVFAudio)
+endif()

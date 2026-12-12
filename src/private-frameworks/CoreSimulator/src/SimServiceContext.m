@@ -18,25 +18,95 @@
 */
 
 #import <CoreSimulator/SimServiceContext.h>
+#import <CoreSimulator/SimDeviceSet.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SimServiceContext
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
-+ (instancetype)sharedServiceContextForDeveloperDir: (NSString*)developerDir error: (NSError**)error
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    if (error != nil) {
-        *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:0 userInfo:nil];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (instancetype)sharedServiceContextForDeveloperDir:(NSString *)developerDir error:(NSError **)error
+{
+    (void)developerDir;
+    if (error != NULL) {
+        *error = nil;
     }
-    return nil;
+    static SimServiceContext *shared = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        shared = [[SimServiceContext alloc] init];
+    });
+    return shared;
+}
+
+- (NSArray *)supportedDeviceTypes
+{
+    return @[];
+}
+
+- (NSArray *)supportedRuntimes
+{
+    return @[];
+}
+
+- (NSDictionary *)supportedDeviceTypesByIdentifier
+{
+    return @{};
+}
+
+- (NSDictionary *)supportedRuntimesByIdentifier
+{
+    return @{};
+}
+
+- (NSArray *)allDeviceSets
+{
+    return @[];
+}
+
+- (NSArray *)allDeviceSetsWithError:(NSError **)error
+{
+    if (error != NULL) {
+        *error = nil;
+    }
+    return @[];
+}
+
+- (SimDeviceSet *)defaultDeviceSetWithError:(NSError **)error
+{
+    if (error != NULL) {
+        *error = nil;
+    }
+    static SimDeviceSet *sharedSet = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sharedSet = [[SimDeviceSet alloc] init];
+    });
+    return sharedSet;
+}
+
+- (SimDeviceSet *)deviceSetWithPath:(NSString *)setPath error:(NSError **)error
+{
+    (void)setPath;
+    return [self defaultDeviceSetWithError:error];
 }
 
 @end

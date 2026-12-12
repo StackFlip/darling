@@ -17,14 +17,4 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-
-#include <Accelerate/Accelerate.h>
-#include <stdlib.h>
-#include <stdio.h>
-
-static int verbose = 0;
-
-__attribute__((constructor))
-static void initme(void) {
-    verbose = getenv("STUB_VERBOSE") != NULL;
-}
+// Accelerate has no code of its own: it re-exports vImage and vecLib, as on macOS.

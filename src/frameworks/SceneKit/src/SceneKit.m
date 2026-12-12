@@ -50,7 +50,7 @@ void* const SCNDataProviderPhysicsTime = (void*)0;
 void* const SCNDataProviderPrimitivesProcessed = (void*)0;
 void* const SCNDataProviderRenderTime = (void*)0;
 void* const SCNDetailedErrorsKey = (void*)0;
-void* const SCNErrorDomain = (void*)0;
+NSString * const SCNErrorDomain = @"SCNErrorDomain";
 void* const SCNExportPointOfViewAttribute = (void*)0;
 void* const SCNExportSceneIdentifier = (void*)0;
 void* const SCNFreeViewCameraName = (void*)0;
@@ -95,21 +95,20 @@ void* const SCNLightShadowNearClippingKey = (void*)0;
 void* const SCNLightSpotFalloffExponentKey = (void*)0;
 void* const SCNLightSpotInnerAngleKey = (void*)0;
 void* const SCNLightSpotOuterAngleKey = (void*)0;
-void* const SCNLightTypeAmbient = (void*)0;
-void* const SCNLightTypeArea = (void*)0;
-void* const SCNLightTypeDirectional = (void*)0;
-void* const SCNLightTypeIES = (void*)0;
-void* const SCNLightTypeOmni = (void*)0;
-void* const SCNLightTypeProbe = (void*)0;
-void* const SCNLightTypeSpot = (void*)0;
-void* const SCNLightingModelBlinn = (void*)0;
-void* const SCNLightingModelConstant = (void*)0;
-void* const SCNLightingModelLambert = (void*)0;
-void* const SCNLightingModelNone = (void*)0;
-void* const SCNLightingModelPhong = (void*)0;
-void* const SCNLightingModelPhysicallyBased = (void*)0;
-void* const SCNLightingModelShadowOnly = (void*)0;
-void* const SCNMatrix4Identity = (void*)0;
+NSString * const SCNLightTypeAmbient = @"ambient";
+NSString * const SCNLightTypeArea = @"area";
+NSString * const SCNLightTypeDirectional = @"directional";
+NSString * const SCNLightTypeIES = @"ies";
+NSString * const SCNLightTypeOmni = @"omni";
+NSString * const SCNLightTypeProbe = @"probe";
+NSString * const SCNLightTypeSpot = @"spot";
+NSString * const SCNLightingModelBlinn = @"SCNLightingModelBlinn";
+NSString * const SCNLightingModelConstant = @"SCNLightingModelConstant";
+NSString * const SCNLightingModelLambert = @"SCNLightingModelLambert";
+NSString * const SCNLightingModelNone = @"SCNLightingModelNone";
+NSString * const SCNLightingModelPhong = @"SCNLightingModelPhong";
+NSString * const SCNLightingModelPhysicallyBased = @"SCNLightingModelPhysicallyBased";
+NSString * const SCNLightingModelShadowOnly = @"SCNLightingModelShadowOnly";
 void* const SCNModelTransform = (void*)0;
 void* const SCNModelViewProjectionTransform = (void*)0;
 void* const SCNModelViewTransform = (void*)0;
@@ -227,14 +226,12 @@ void* const SCNSceneStartTimeAttributeKey = (void*)0;
 void* const SCNSceneUpAxisAttributeKey = (void*)0;
 void* const SCNSceneWriteToURLShouldKeepReferencesToFilesOption = (void*)0;
 void* const SCNSceneWriteToURLShouldZipOption = (void*)0;
-void* const SCNShaderModifierEntryPointFragment = (void*)0;
-void* const SCNShaderModifierEntryPointGeometry = (void*)0;
-void* const SCNShaderModifierEntryPointLightingModel = (void*)0;
-void* const SCNShaderModifierEntryPointSurface = (void*)0;
+NSString * const SCNShaderModifierEntryPointFragment = @"SCNShaderModifierEntryPointFragment";
+NSString * const SCNShaderModifierEntryPointGeometry = @"SCNShaderModifierEntryPointGeometry";
+NSString * const SCNShaderModifierEntryPointLightingModel = @"SCNShaderModifierEntryPointLightingModel";
+NSString * const SCNShaderModifierEntryPointSurface = @"SCNShaderModifierEntryPointSurface";
 void* const SCNTextureOffsetXKey = (void*)0;
 void* const SCNTextureOffsetYKey = (void*)0;
-void* const SCNVector3Zero = (void*)0;
-void* const SCNVector4Zero = (void*)0;
 void* const SCNViewTransform = (void*)0;
 void* const _SCNShadableDidCompileNotificationName = (void*)0;
 void* const _SCNShadableIssuesKey = (void*)0;
@@ -334,43 +331,8 @@ void *SCNHasSpecialResourceBundle(void) {
     return NULL;
 }
 
-void *SCNMatrix4EqualToMatrix4(void) {
-    if (verbose) puts("STUB: SCNMatrix4EqualToMatrix4 called");
-    return NULL;
-}
-
 void *SCNMatrix4FromGLKMatrix4(void) {
     if (verbose) puts("STUB: SCNMatrix4FromGLKMatrix4 called");
-    return NULL;
-}
-
-void *SCNMatrix4Invert(void) {
-    if (verbose) puts("STUB: SCNMatrix4Invert called");
-    return NULL;
-}
-
-void *SCNMatrix4IsIdentity(void) {
-    if (verbose) puts("STUB: SCNMatrix4IsIdentity called");
-    return NULL;
-}
-
-void *SCNMatrix4MakeRotation(void) {
-    if (verbose) puts("STUB: SCNMatrix4MakeRotation called");
-    return NULL;
-}
-
-void *SCNMatrix4Mult(void) {
-    if (verbose) puts("STUB: SCNMatrix4Mult called");
-    return NULL;
-}
-
-void *SCNMatrix4Rotate(void) {
-    if (verbose) puts("STUB: SCNMatrix4Rotate called");
-    return NULL;
-}
-
-void *SCNMatrix4Scale(void) {
-    if (verbose) puts("STUB: SCNMatrix4Scale called");
     return NULL;
 }
 
@@ -416,16 +378,6 @@ void *SCNSetShaderCollectionEnabled(void) {
 
 void *SCNTextureContentWithGLInfo(void) {
     if (verbose) puts("STUB: SCNTextureContentWithGLInfo called");
-    return NULL;
-}
-
-void *SCNVector3EqualToVector3(void) {
-    if (verbose) puts("STUB: SCNVector3EqualToVector3 called");
-    return NULL;
-}
-
-void *SCNVector4EqualToVector4(void) {
-    if (verbose) puts("STUB: SCNVector4EqualToVector4 called");
     return NULL;
 }
 

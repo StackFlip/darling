@@ -1,21 +1,38 @@
 project(WebKit)
 
-remove_sdk_framework(WebKit)
+# This directory is built in two ways:
+#  - without the webkit component, the stub is Darling's WebKit.framework, for every slice;
+#  - with it, the real WebKit (src/external/WebKit/darling) is the framework, but it only builds
+#    for the 64-bit slices. The stub is then built for the i386 slice alone, as the i386 slice of
+#    the real framework binary: the real build joins it to its own slices with lipo, and the
+#    stub installs nothing itself.
+if (COMPONENT_webkit)
+    set(WEBKIT_STUB_SLICE_ONLY TRUE)
+    set(WEBKIT_STUB_TARGET WebKit_i386_stub)
+else ()
+    set(WEBKIT_STUB_SLICE_ONLY FALSE)
+    set(WEBKIT_STUB_TARGET WebKit)
+    remove_sdk_framework(WebKit)
+endif ()
 
 set(DYLIB_COMPAT_VERSION "1.0.0")
 set(DYLIB_CURRENT_VERSION "605.1.33")
 
 set(FRAMEWORK_VERSION "A")
 
-generate_sdk_framework(WebKit
-    VERSION ${FRAMEWORK_VERSION}
-    HEADER "include/WebKit"
-)
+if (WEBKIT_STUB_SLICE_ONLY)
+    set(WEBKIT_STUB_FRAMEWORK_ARGS NO_INSTALL TARGET_NAME ${WEBKIT_STUB_TARGET} VERSION ${FRAMEWORK_VERSION})
+    set(DARLING_LIB_ARCHS i386)
+else ()
+    generate_sdk_framework(WebKit
+        VERSION ${FRAMEWORK_VERSION}
+        HEADER "include/WebKit"
+    )
+    set(WEBKIT_STUB_FRAMEWORK_ARGS IOSSUPPORT_ALIAS FAT CURRENT_VERSION VERSION ${FRAMEWORK_VERSION})
+endif ()
 
 add_framework(WebKit
-    FAT
-    CURRENT_VERSION
-    VERSION ${FRAMEWORK_VERSION}
+    ${WEBKIT_STUB_FRAMEWORK_ARGS}
 
     SOURCES
         src/WebKit.m
@@ -47,13 +64,34 @@ add_framework(WebKit
         src/_WKWebsiteDataStore.m
         src/_WKWebsiteDataStoreConfiguration.m
         src/_WKWebsitePolicies.m
+        src/DOMCharacterData.m
+        src/DOMComment.m
         src/DOMElement.m
+        src/DOMHTMLAnchorElement.m
+        src/DOMHTMLAreaElement.m
+        src/DOMHTMLElement.m
+        src/DOMHTMLHeadingElement.m
+        src/DOMHTMLImageElement.m
+        src/DOMHTMLInputElement.m
+        src/DOMHTMLLinkElement.m
+        src/DOMHTMLMetaElement.m
+        src/DOMHTMLOptionElement.m
+        src/DOMHTMLScriptElement.m
+        src/DOMHTMLTextAreaElement.m
         src/DOMNode.m
         src/DOMObject.m
+        src/DOMRange.m
         src/WebView.m
+        src/WebArchive.m
+        src/WebBackForwardList.m
+        src/WebDataSource.m
         src/WebDownload.m
+        src/WebFrame.m
+        src/WebFrameView.m
         src/WebHistory.m
+        src/WebHistoryItem.m
         src/WebPolicyDelegate.m
+        src/WebResource.m
         src/WebScriptObject.m
         src/WKCustomProtocolLoader.m
         src/WKCustomProtocol.m
@@ -95,6 +133,8 @@ add_framework(WebKit
         src/WKDOMRange.m
         src/WKDOMText.m
         src/WKDOMTextIterator.m
+        src/WKError.m
+        src/WKFindConfiguration.m
         src/WKFrameInfo.m
         src/WKFullKeyboardAccessWatcher.m
         src/WKFullScreenWindowController.m
@@ -159,6 +199,7 @@ add_framework(WebKit
         src/WKWebProcessPlugInScriptWorld.m
         src/WKWebsiteDataRecord.m
         src/WKWebsiteDataStore.m
+        src/WKUnavailableWebViewBackend.m
         src/WKWebView.m
         src/WKWebViewConfiguration.m
         src/WKWindowFeatures.m
@@ -168,4 +209,28 @@ add_framework(WebKit
         objc
         Foundation
         CFNetwork
+        AppKit
+)
+unset(DARLING_LIB_ARCHS)
+
+# The SDK's WebKit headers belong to the real WebKit (src/external/WebKit), which does not carry
+# the stub's private _WK* headers. Let <WebKit/...> resolve to the stub's own headers first when
+# the stub is what is being built.
+set(WEBKIT_STUB_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/stub-include")
+file(MAKE_DIRECTORY "${WEBKIT_STUB_INCLUDE}")
+file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}/include/WebKit" "${WEBKIT_STUB_INCLUDE}/WebKit" SYMBOLIC)
+target_include_directories(${WEBKIT_STUB_TARGET} BEFORE PRIVATE "${WEBKIT_STUB_INCLUDE}")
+
+# The web view classes are written with ARC.
+set_source_files_properties(
+    src/WKNavigation.m
+    src/WKPreferences.m
+    src/WKScriptMessage.m
+    src/WKUnavailableWebViewBackend.m
+    src/WKUserContentController.m
+    src/WKUserScript.m
+    src/WKWebView.m
+    src/WKWebViewConfiguration.m
+    src/WKWebsiteDataStore.m
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc"
 )

@@ -47,12 +47,16 @@ enum
 	kCVPixelFormatType_422YpCbCr_4A_8BiPlanar = 'a2vy',
 	kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange = '420v',
 	kCVPixelFormatType_420YpCbCr8BiPlanarFullRange  = '420f',
+	kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange = '422v',
+	kCVPixelFormatType_422YpCbCr8BiPlanarFullRange  = '422f',
 	kCVPixelFormatType_422YpCbCr8_yuvs = 'yuvs',
 	kCVPixelFormatType_422YpCbCr8FullRange = 'yuvf',
 	kCVPixelFormatType_OneComponent8  = 'L008',
 	kCVPixelFormatType_TwoComponent8  = '2C08',
 	kCVPixelFormatType_30RGBLEPackedWideGamut = 'w30r',
 	kCVPixelFormatType_ARGB2101010LEPacked = 'l10r',
+	kCVPixelFormatType_OneComponent16 = 'L016',
+	kCVPixelFormatType_TwoComponent16 = '2C16',
 	kCVPixelFormatType_OneComponent16Half  = 'L00h',
 	kCVPixelFormatType_OneComponent32Float = 'L00f',
 	kCVPixelFormatType_TwoComponent16Half  = '2C0h',
@@ -74,21 +78,94 @@ enum
 	kCVPixelFormatType_422YpCbCr10BiPlanarFullRange  = 'xf22',
 	kCVPixelFormatType_444YpCbCr10BiPlanarFullRange  = 'xf44',
 	kCVPixelFormatType_420YpCbCr8VideoRange_8A_TriPlanar   = 'v0a8',
+	kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange = '444v',
+	kCVPixelFormatType_444YpCbCr8BiPlanarFullRange  = '444f',
+	kCVPixelFormatType_422YpCbCr16BiPlanarVideoRange = 'sv22',
+	kCVPixelFormatType_444YpCbCr16BiPlanarVideoRange = 'sv44',
+
+	/* lossless-compressed variants of the formats above (macOS 12) */
+	kCVPixelFormatType_Lossless_32BGRA                            = '&BGA',
+	kCVPixelFormatType_Lossless_64RGBAHalf                        = '&RhA',
+	kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange      = '&8v0',
+	kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange       = '&8f0',
+	kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange = '&xv0',
+	kCVPixelFormatType_Lossless_422YpCbCr10PackedBiPlanarVideoRange = '&xv2',
+	kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarFullRange  = '&xf0',
+	kCVPixelFormatType_Lossless_30RGBLE_8A_BiPlanar               = '&b38',
+	kCVPixelFormatType_Lossless_30RGBLEPackedWideGamut            = '&w3r',
+
+	/* lossy-compressed variants */
+	kCVPixelFormatType_Lossy_32BGRA                               = '-BGA',
+	kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarVideoRange         = '-8v0',
+	kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarFullRange          = '-8f0',
+	kCVPixelFormatType_Lossy_420YpCbCr10PackedBiPlanarVideoRange  = '-xv0',
+	kCVPixelFormatType_Lossy_422YpCbCr10PackedBiPlanarVideoRange  = '-xv2',
 };
+
+/* Whether the platform supports the given compressed pixel format; check this
+   before creating buffers in one of the formats above (macOS 12). */
+CV_EXPORT Boolean CVIsCompressedPixelFormatAvailable(OSType pixelFormatType);
 
 extern const CFStringRef kCVPixelBufferIOSurfacePropertiesKey;
 extern const CFStringRef kCVPixelBufferOpenGLCompatibilityKey;
 extern const CFStringRef kCVPixelBufferPixelFormatTypeKey;
+extern const CFStringRef kCVPixelBufferCGImageCompatibilityKey;
+extern const CFStringRef kCVPixelBufferCGBitmapContextCompatibilityKey;
 extern const CFStringRef kCVPixelBufferMetalCompatibilityKey;
 extern const CFStringRef kCVPixelBufferBytesPerRowAlignmentKey;
+extern const CFStringRef kCVPixelBufferPlaneAlignmentKey;
 extern const CFStringRef kCVPixelBufferHeightKey;
 extern const CFStringRef kCVPixelBufferWidthKey;
+extern const CFStringRef kCVPixelBufferExtendedPixelsRightKey;
+extern const CFStringRef kCVPixelBufferExtendedPixelsBottomKey;
+
+// Component-range values used by video encoders to describe luma/chroma range.
+extern const CFStringRef kCVPixelFormatComponentRange;
+extern const CFStringRef kCVPixelFormatComponentRange_VideoRange;
+extern const CFStringRef kCVPixelFormatComponentRange_FullRange;
+extern const CFStringRef kCVPixelFormatComponentRange_WideRange;
 
 typedef CVImageBufferRef CVPixelBufferRef;
-typedef void (*CVPixelBufferReleaseBytesCallback)(void *releaseRefCon, const void *baseAddress);
+typedef CVOptionFlags CVPixelBufferLockFlags;
 
-// TODO: This header file is incomplete
-CVReturn CVPixelBufferCreateWithBytes(CFAllocatorRef allocator, size_t width, size_t height, OSType pixelFormatType, void *baseAddress, size_t bytesPerRow, CVPixelBufferReleaseBytesCallback releaseCallback, void *releaseRefCon, CFDictionaryRef pixelBufferAttributes, CVPixelBufferRef  _Nullable *pixelBufferOut);
+enum {
+	kCVPixelBufferLock_ReadOnly = 0x00000001,
+};
+typedef void (*CVPixelBufferReleaseBytesCallback)(void *releaseRefCon, const void *baseAddress);
+typedef void (*CVPixelBufferReleasePlanarBytesCallback)(void *releaseRefCon, const void *dataPtr, size_t dataSize,
+	size_t numberOfPlanes, const void *planeAddresses[]);
+
+CV_EXPORT CFTypeID CVPixelBufferGetTypeID(void);
+CV_EXPORT CVPixelBufferRef CVPixelBufferRetain(CVPixelBufferRef pixelBuffer);
+CV_EXPORT void CVPixelBufferRelease(CVPixelBufferRef pixelBuffer);
+
+CV_EXPORT CVReturn CVPixelBufferCreate(CFAllocatorRef allocator, size_t width, size_t height, OSType pixelFormatType,
+	CFDictionaryRef pixelBufferAttributes, CVPixelBufferRef *pixelBufferOut);
+
+CV_EXPORT CVReturn CVPixelBufferCreateWithBytes(CFAllocatorRef allocator, size_t width, size_t height, OSType pixelFormatType,
+	void *baseAddress, size_t bytesPerRow, CVPixelBufferReleaseBytesCallback releaseCallback, void *releaseRefCon,
+	CFDictionaryRef pixelBufferAttributes, CVPixelBufferRef  _Nullable *pixelBufferOut);
+
+CV_EXPORT CVReturn CVPixelBufferCreateWithPlanarBytes(CFAllocatorRef allocator, size_t width, size_t height,
+	OSType pixelFormatType, void *dataPtr, size_t dataSize, size_t numberOfPlanes, void *planeBaseAddress[],
+	size_t planeWidth[], size_t planeHeight[], size_t planeBytesPerRow[],
+	CVPixelBufferReleasePlanarBytesCallback releaseCallback, void *releaseRefCon,
+	CFDictionaryRef pixelBufferAttributes, CVPixelBufferRef *pixelBufferOut);
+
+CV_EXPORT size_t CVPixelBufferGetWidth(CVPixelBufferRef pixelBuffer);
+CV_EXPORT size_t CVPixelBufferGetHeight(CVPixelBufferRef pixelBuffer);
+CV_EXPORT size_t CVPixelBufferGetBytesPerRow(CVPixelBufferRef pixelBuffer);
+CV_EXPORT OSType CVPixelBufferGetPixelFormatType(CVPixelBufferRef pixelBuffer);
+CV_EXPORT size_t CVPixelBufferGetDataSize(CVPixelBufferRef pixelBuffer);
+CV_EXPORT void* CV_NULLABLE CVPixelBufferGetBaseAddress(CVPixelBufferRef pixelBuffer);
+CV_EXPORT size_t CVPixelBufferGetPlaneCount(CVPixelBufferRef pixelBuffer);
+CV_EXPORT Boolean CVPixelBufferIsPlanar(CVPixelBufferRef pixelBuffer);
+CV_EXPORT void* CV_NULLABLE CVPixelBufferGetBaseAddressOfPlane(CVPixelBufferRef pixelBuffer, size_t planeIndex);
+CV_EXPORT size_t CVPixelBufferGetBytesPerRowOfPlane(CVPixelBufferRef pixelBuffer, size_t planeIndex);
+CV_EXPORT size_t CVPixelBufferGetWidthOfPlane(CVPixelBufferRef pixelBuffer, size_t planeIndex);
+CV_EXPORT size_t CVPixelBufferGetHeightOfPlane(CVPixelBufferRef pixelBuffer, size_t planeIndex);
+CV_EXPORT CVReturn CVPixelBufferLockBaseAddress(CVPixelBufferRef pixelBuffer, CVPixelBufferLockFlags lockFlags);
+CV_EXPORT CVReturn CVPixelBufferUnlockBaseAddress(CVPixelBufferRef pixelBuffer, CVPixelBufferLockFlags unlockFlags);
 
 __END_DECLS
 

@@ -18,17 +18,52 @@
 */
 
 #import <SceneKit/SCNGeometryElement.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SCNGeometryElement
 
+@synthesize data = _data;
+@synthesize primitiveType = _primitiveType;
+@synthesize primitiveCount = _primitiveCount;
+@synthesize bytesPerIndex = _bytesPerIndex;
+
++ (instancetype)geometryElementWithData:(NSData *)data
+                          primitiveType:(SCNGeometryPrimitiveType)primitiveType
+                         primitiveCount:(NSInteger)primitiveCount
+                          bytesPerIndex:(NSInteger)bytesPerIndex
+{
+    SCNGeometryElement *element = [[[self alloc] init] autorelease];
+    element->_data = [data retain];
+    element->_primitiveType = primitiveType;
+    element->_primitiveCount = primitiveCount;
+    element->_bytesPerIndex = bytesPerIndex;
+    return element;
+}
+
+- (void)dealloc
+{
+    [_data release];
+    [super dealloc];
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

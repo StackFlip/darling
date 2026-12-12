@@ -23,6 +23,14 @@
 NSString *const AVAssetExportPresetHighestQuality = @"AVAssetExportPresetHighestQuality";
 NSString *const AVAssetExportPresetMediumQuality = @"AVAssetExportPresetMediumQuality";
 NSString *const AVAssetExportPresetLowQuality = @"AVAssetExportPresetLowQuality";
+// The documentation gives no string value for this preset; macOS 26.7.3 and 10.14.4 report the symbol
+// name, as for the three presets above (black-box observation).
+// Test: tests/src/avfoundation_constants.m
+NSString *const AVAssetExportPresetAppleM4A = @"AVAssetExportPresetAppleM4A";
+// The documentation gives no string value for this preset; macOS 26.7.3 and 10.14.4 report the symbol name, as for
+// AVAssetExportPresetAppleM4A and the three quality presets above (black-box observation).
+// Test: tests/src/avfoundation_constants.m
+NSString *const AVAssetExportPresetAppleM4V720pHD = @"AVAssetExportPresetAppleM4V720pHD";
 NSString *const AVCaptureDeviceWasConnectedNotification = @"AVCaptureDeviceWasConnectedNotification";
 NSString *const AVCaptureDeviceWasDisconnectedNotification = @"AVCaptureDeviceWasDisconnectedNotification";
 NSString *const AVCaptureSessionDidStartRunningNotification = @"AVCaptureSessionDidStartRunningNotification";
@@ -30,7 +38,6 @@ NSString *const AVCaptureSessionDidStopRunningNotification = @"AVCaptureSessionD
 NSString *const AVCaptureSessionErrorKey = @"AVCaptureSessionErrorKey";
 NSString *const AVCaptureSessionRuntimeErrorNotification = @"AVCaptureSessionRuntimeErrorNotification";
 NSString *const AVChannelLayoutKey = @"AVChannelLayoutKey";
-NSString *const AVEncoderBitRateChannelKey = @"AVEncoderBitRatePerChannelKey";
 NSString *const AVErrorDeviceKey = @"AVErrorDeviceKey";
 NSString *const AVErrorFileSizeKey = @"AVErrorFileSizeKey";
 NSString *const AVErrorMediaSubTypeKey = @"AVErrorMediaSubTypeKey";
@@ -47,8 +54,13 @@ NSString *const AVLinearPCMIsBigEndianKey = @"AVLinearPCMIsBigEndianKey";
 NSString *const AVLinearPCMIsFloatKey = @"AVLinearPCMIsFloatKey";
 NSString *const AVLinearPCMIsNonInterleaved = @"AVLinearPCMIsNonInterleaved";
 NSString *const AVNumberOfChannelsKey = @"AVNumberOfChannelsKey";
-NSString *const AVPlayerItemDidPlayToEndTimeNotification = @"AVPlayerItemFailedToPlayToEndTimeNotification";
-NSString *const AVPlayerItemFailedToPlayToEndTimeNotification = @"AVPlayerItemPlaybackStalledNotification";
+NSString *const AVPlayerItemDidPlayToEndTimeNotification = @"AVPlayerItemDidPlayToEndTimeNotification";
+NSString *const AVPlayerItemFailedToPlayToEndTimeNotification = @"AVPlayerItemFailedToPlayToEndTimeNotification";
+NSString *const AVPlayerItemPlaybackStalledNotification = @"AVPlayerItemPlaybackStalledNotification";
+NSString *const AVPlayerWaitingToMinimizeStallsReason = @"AVPlayerWaitingToMinimizeStallsReason";
+NSString *const AVPlayerWaitingWhileEvaluatingBufferingRateReason = @"AVPlayerWaitingWhileEvaluatingBufferingRateReason";
+NSString *const AVPlayerWaitingWithNoItemToPlayReason = @"AVPlayerWaitingWithNoItemToPlayReason";
+NSString *const AVPlayerItemTimeJumpedNotification = @"AVPlayerItemTimeJumpedNotification";
 NSNotificationName const AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification = @"AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification";
 NSString *const AVSampleRateKey = @"AVSampleRateKey";
 NSString *const AVURLAssetPreferPreciseDurationAndTimingKey = @"AVURLAssetPreferPreciseDurationAndTimingKey";
@@ -59,10 +71,58 @@ NSString *const AVVideoCodecH264 = @"avc1";
 NSString *const AVVideoCodecHEVC = @"hvc1";
 NSString *const AVVideoCodecJPEG = @"jpeg";
 NSString *const AVVideoCodecKey = @"AVVideoCodecKey";
+NSString *const AVVideoCodecTypeJPEG = @"jpeg";
+NSString *const AVVideoCodecTypeAppleProRes422HQ = @"apch";
+NSString *const AVVideoCodecTypeAppleProRes422LT = @"apcs";
+NSString *const AVVideoCodecTypeAppleProRes422Proxy = @"apco";
+NSString *const AVVideoTransferFunction_IEC_sRGB = @"IEC_sRGB";
+NSString *const AVVideoTransferFunction_Linear = @"Linear";
+NSString *const AVAssetImageGeneratorDynamicRangePolicyMatchSource = @"MatchSource";
+// GUESS (not in the public headers, not observed): the string values, taken from the symbol names.
+AVAssetImageGeneratorApertureMode const AVAssetImageGeneratorApertureModeCleanAperture = @"AVAssetImageGeneratorApertureModeCleanAperture";
+AVAssetImageGeneratorApertureMode const AVAssetImageGeneratorApertureModeProductionAperture = @"AVAssetImageGeneratorApertureModeProductionAperture";
+AVAssetImageGeneratorApertureMode const AVAssetImageGeneratorApertureModeEncodedPixels = @"AVAssetImageGeneratorApertureModeEncodedPixels";
 NSString *const AVVideoCompressionPropertiesKey = @"AVVideoCompressionPropertiesKey";
 NSString *const AVVideoHeightKey = @"AVVideoHeightKey";
 NSString *const AVVideoMaxKeyFrameIntervalKey = @"MaxKeyFrameInterval";
 NSString *const AVVideoWidthKey = @"AVVideoWidthKey";
+
+// Video output settings keys and values written by AVAssetWriterInput clients.
+// Values observed on macOS 26.1 (Build 25B78) via black-box inspection.
+// Test: tests/src/avfoundation_video_settings.m
+NSString *const AVVideoCodecTypeH264 = @"avc1";
+NSString *const AVVideoCodecTypeHEVC = @"hvc1";
+NSString *const AVVideoCodecTypeAppleProRes422 = @"apcn";
+NSString *const AVVideoCodecTypeAppleProRes4444 = @"ap4h";
+NSString *const AVVideoProfileLevelKey = @"ProfileLevel";
+NSString *const AVVideoProfileLevelH264HighAutoLevel = @"H264_High_AutoLevel";
+NSString *const AVVideoAllowFrameReorderingKey = @"AllowFrameReordering";
+NSString *const AVVideoColorPropertiesKey = @"AVVideoColorPropertiesKey";
+NSString *const AVVideoColorPrimariesKey = @"ColorPrimaries";
+NSString *const AVVideoColorPrimaries_ITU_R_709_2 = @"ITU_R_709_2";
+NSString *const AVVideoColorPrimaries_EBU_3213 = @"EBU_3213";
+NSString *const AVVideoColorPrimaries_SMPTE_C = @"SMPTE_C";
+NSString *const AVVideoColorPrimaries_P3_D65 = @"P3_D65";
+NSString *const AVVideoColorPrimaries_ITU_R_2020 = @"ITU_R_2020";
+NSString *const AVVideoTransferFunctionKey = @"TransferFunction";
+NSString *const AVVideoTransferFunction_ITU_R_709_2 = @"ITU_R_709_2";
+NSString *const AVVideoTransferFunction_SMPTE_240M_1995 = @"SMPTE_240M_1995";
+NSString *const AVVideoTransferFunction_SMPTE_ST_2084_PQ = @"SMPTE_ST_2084_PQ";
+NSString *const AVVideoTransferFunction_ITU_R_2100_HLG = @"ITU_R_2100_HLG";
+NSString *const AVVideoYCbCrMatrixKey = @"YCbCrMatrix";
+NSString *const AVVideoYCbCrMatrix_ITU_R_709_2 = @"ITU_R_709_2";
+NSString *const AVVideoYCbCrMatrix_ITU_R_601_4 = @"ITU_R_601_4";
+NSString *const AVVideoYCbCrMatrix_SMPTE_240M_1995 = @"SMPTE_240M_1995";
+NSString *const AVVideoYCbCrMatrix_ITU_R_2020 = @"ITU_R_2020";
+NSString *const AVVideoPixelAspectRatioKey = @"AVVideoPixelAspectRatioKey";
+NSString *const AVVideoPixelAspectRatioHorizontalSpacingKey = @"AVVideoPixelAspectRatioHorizontalSpacingKey";
+NSString *const AVVideoPixelAspectRatioVerticalSpacingKey = @"AVVideoPixelAspectRatioVerticalSpacingKey";
+NSString *const AVVideoCleanApertureKey = @"AVVideoCleanApertureKey";
+NSString *const AVVideoCleanApertureWidthKey = @"AVVideoCleanApertureWidthKey";
+NSString *const AVVideoCleanApertureHeightKey = @"AVVideoCleanApertureHeightKey";
+NSString *const AVVideoCleanApertureHorizontalOffsetKey = @"AVVideoCleanApertureHorizontalOffsetKey";
+NSString *const AVVideoCleanApertureVerticalOffsetKey = @"AVVideoCleanApertureVerticalOffsetKey";
+NSString *const AVAssetExportPresetPassthrough = @"AVAssetExportPresetPassthrough";
 
 NSString *const AVVideoScalingModeKey = @"AVVideoScalingModeKey";
 NSString *const AVVideoScalingModeResizeAspectFill = @"AVVideoScalingModeResizeAspectFill";
@@ -84,6 +144,12 @@ const NSErrorDomain AVFoundationErrorDomain = @"AVFoundationErrorDomain";
 
 const AVFileType AVFileTypeMPEG4 = @"public.mpeg-4";
 const AVFileType AVFileTypeQuickTimeMovie = @"com.apple.quicktime-movie";
+const AVFileType AVFileTypeAppleM4A = @"com.apple.m4a-audio";
+
+const AVAudioTimePitchAlgorithm AVAudioTimePitchAlgorithmTimeDomain = @"TimeDomain";
+const AVAudioTimePitchAlgorithm AVAudioTimePitchAlgorithmSpectral = @"Spectral";
+const AVAudioTimePitchAlgorithm AVAudioTimePitchAlgorithmVarispeed = @"Varispeed";
+const AVAudioTimePitchAlgorithm AVAudioTimePitchAlgorithmLowQualityZeroLatency = @"LowQualityZeroLatency";
 
 const AVLayerVideoGravity AVLayerVideoGravityResize = @"AVLayerVideoGravityResize";
 const AVLayerVideoGravity AVLayerVideoGravityResizeAspect = @"AVLayerVideoGravityResizeAspect";
@@ -92,6 +158,16 @@ const AVLayerVideoGravity AVLayerVideoGravityResizeAspectFill = @"AVLayerVideoGr
 const AVMediaType AVMediaTypeAudio = @"soun";
 const AVMediaType AVMediaTypeMuxed = @"muxx";
 const AVMediaType AVMediaTypeVideo = @"vide";
+const AVMediaType AVMediaTypeTimecode = @"tmcd";
+const AVMediaType AVMediaTypeMetadata = @"meta";
+
+NSString *const AVMediaCharacteristicVisual = @"AVMediaCharacteristicVisual";
+NSString *const AVMediaCharacteristicAudible = @"AVMediaCharacteristicAudible";
+
+// The documentation gives no string value for this key space. macOS 26.7.3 and 10.14.4 report the
+// four-character code "comn", like the sibling key spaces (black-box observation; the symbol name is
+// not the value). Test: tests/src/avfoundation_constants.m
+const AVMetadataKeySpace AVMetadataKeySpaceCommon = @"comn";
 
 const AVMetadataKey AVMetadataCommonKeyAlbumName = @"albumName";
 const AVMetadataKey AVMetadataCommonKeyArtist = @"artist";
@@ -100,3 +176,44 @@ const AVMetadataKey AVMetadataCommonKeyDescription = @"description";
 const AVMetadataKey AVMetadataCommonKeyTitle = @"title";
 
 const AVMetadataKey AVMetadataID3MetadataKeyUserURL = @"WXXX";
+
+const AVCaptureSessionPreset AVCaptureSessionPresetPhoto = @"AVCaptureSessionPresetPhoto";
+
+NSString *const AVCaptureDeviceTypeBuiltInWideAngleCamera = @"AVCaptureDeviceTypeBuiltInWideAngleCamera";
+NSString *const AVCaptureDeviceTypeBuiltInTelephotoCamera = @"AVCaptureDeviceTypeBuiltInTelephotoCamera";
+NSString *const AVCaptureDeviceTypeBuiltInUltraWideCamera = @"AVCaptureDeviceTypeBuiltInUltraWideCamera";
+NSString *const AVCaptureDeviceTypeBuiltInDualCamera = @"AVCaptureDeviceTypeBuiltInDualCamera";
+NSString *const AVCaptureDeviceTypeBuiltInDualWideCamera = @"AVCaptureDeviceTypeBuiltInDualWideCamera";
+NSString *const AVCaptureDeviceTypeBuiltInTripleCamera = @"AVCaptureDeviceTypeBuiltInTripleCamera";
+NSString *const AVCaptureDeviceTypeBuiltInTrueDepthCamera = @"AVCaptureDeviceTypeBuiltInTrueDepthCamera";
+NSString *const AVCaptureDeviceTypeBuiltInLiDARDepthCamera = @"AVCaptureDeviceTypeBuiltInLiDARDepthCamera";
+NSString *const AVCaptureDeviceTypeBuiltInMicrophone = @"AVCaptureDeviceTypeMicrophone";
+NSString *const AVCaptureDeviceTypeMicrophone = @"AVCaptureDeviceTypeMicrophone";
+NSString *const AVCaptureDeviceTypeExternalUnknown = @"AVCaptureDeviceTypeExternal";
+NSString *const AVCaptureDeviceTypeExternal = @"AVCaptureDeviceTypeExternal";
+NSString *const AVCaptureDeviceTypeContinuityCamera = @"AVCaptureDeviceTypeContinuityCamera";
+NSString *const AVCaptureDeviceTypeDeskViewCamera = @"AVCaptureDeviceTypeDeskViewCamera";
+
+@interface AVCaptureDeviceDiscoverySession : NSObject
+@end
+@implementation AVCaptureDeviceDiscoverySession
++ (id) discoverySessionWithDeviceTypes: (id) types mediaType: (id) mediaType position: (NSInteger) pos {
+    return [[[self alloc] init] autorelease];
+}
+- (NSArray *) devices {
+    return [NSArray array];
+}
+@end
+
+@interface AVCapturePhotoOutput : NSObject
+@end
+@implementation AVCapturePhotoOutput
+@end
+
+@interface AVCapturePhotoSettings : NSObject
+@end
+@implementation AVCapturePhotoSettings
++ (id) photoSettings {
+    return [[[self alloc] init] autorelease];
+}
+@end

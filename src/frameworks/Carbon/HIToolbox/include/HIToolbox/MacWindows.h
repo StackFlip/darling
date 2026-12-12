@@ -1,62 +1,346 @@
+/*
+ This file is part of Darling.
+
+ Copyright (C) 2026 Lubos Dolezel
+
+ Darling is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ Darling is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
 #ifndef MACWINDOWS_H
 #define MACWINDOWS_H
 
-//#include <X11/Xlib.h>
 #include <CarbonCore/MacErrors.h>
+#include <HIToolbox/HIGeometry.h>
+#include <HIToolbox/CarbonEventsCore.h>
 #include "CoreServices/MacTypes.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <stdint.h>
 #include <QD/QD.h>
 
-#pragma pack(2)
+#pragma pack(push, 2)
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef WindowRef HIWindowRef;
-typedef int WindowGroupRef;
+typedef struct OpaqueWindowGroupRef* WindowGroupRef;
 
-typedef uint32_t WindowClass;
-typedef OptionBits WindowAttributes;
-typedef OptionBits WindowGroupAttributes;
-typedef uint32_t WindowRegionCode;
+typedef UInt32 WindowClass;
+typedef UInt32 WindowAttributes;
+typedef UInt32 WindowGroupAttributes;
+typedef UInt16 WindowRegionCode;
+typedef UInt32 WindowModality;
+typedef UInt32 WindowPositionMethod;
+typedef UInt32 WindowActivationScope;
+typedef SInt16 WindowPartCode;
 
-typedef Rect HIRect;
 typedef void* TransitionWindowOptions;
 typedef uint32_t WindowTransitionAction;
 typedef uint32_t WindowTransitionEffect;
 
+enum {
+	kAlertWindowClass = 1,
+	kMovableAlertWindowClass = 2,
+	kModalWindowClass = 3,
+	kMovableModalWindowClass = 4,
+	kFloatingWindowClass = 5,
+	kDocumentWindowClass = 6,
+	kUtilityWindowClass = 8,
+	kHelpWindowClass = 10,
+	kSheetWindowClass = 11,
+	kToolbarWindowClass = 12,
+	kPlainWindowClass = 13,
+	kOverlayWindowClass = 14,
+	kSheetAlertWindowClass = 15,
+	kAltPlainWindowClass = 16,
+	kSimpleWindowClass = 18,
+	kDrawerWindowClass = 20,
+	kAllWindowClasses = 0xFFFFFFFFu
+};
+
+enum {
+	kWindowNoAttributes = 0,
+	kWindowCloseBoxAttribute = 1u << 0,
+	kWindowHorizontalZoomAttribute = 1u << 1,
+	kWindowVerticalZoomAttribute = 1u << 2,
+	kWindowFullZoomAttribute = kWindowHorizontalZoomAttribute | kWindowVerticalZoomAttribute,
+	kWindowCollapseBoxAttribute = 1u << 3,
+	kWindowResizableAttribute = 1u << 4,
+	kWindowSideTitlebarAttribute = 1u << 5,
+	kWindowToolbarAttribute = 1u << 6,
+	kWindowMetalAttribute = 1u << 8,
+	kWindowNoTitleBarAttribute = 1u << 9,
+	kWindowTexturedSquareCornersAttribute = 1u << 10,
+	kWindowMetalNoContentSeparatorAttribute = 1u << 11,
+	kWindowDoesNotCycleAttribute = 1u << 15,
+	kWindowNoUpdatesAttribute = 1u << 16,
+	kWindowNoActivatesAttribute = 1u << 17,
+	kWindowOpaqueForEventsAttribute = 1u << 18,
+	kWindowCompositingAttribute = 1u << 19,
+	kWindowNoShadowAttribute = 1u << 21,
+	kWindowHideOnSuspendAttribute = 1u << 24,
+	kWindowStandardHandlerAttribute = 1u << 25,
+	kWindowHideOnFullScreenAttribute = 1u << 26,
+	kWindowInWindowMenuAttribute = 1u << 27,
+	kWindowLiveResizeAttribute = 1u << 28,
+	kWindowIgnoreClicksAttribute = 1u << 29,
+	kWindowNoConstrainAttribute = 1u << 31,
+	kWindowStandardDocumentAttributes = kWindowCloseBoxAttribute | kWindowFullZoomAttribute | kWindowCollapseBoxAttribute | kWindowResizableAttribute,
+	kWindowStandardFloatingAttributes = kWindowCloseBoxAttribute | kWindowCollapseBoxAttribute
+};
+
+// Window regions (GetWindowBounds() and others)
+enum {
+	kWindowTitleBarRgn = 0,
+	kWindowTitleTextRgn = 1,
+	kWindowCloseBoxRgn = 2,
+	kWindowZoomBoxRgn = 3,
+	kWindowDragRgn = 5,
+	kWindowGrowRgn = 6,
+	kWindowCollapseBoxRgn = 7,
+	kWindowTitleProxyIconRgn = 8,
+	kWindowStructureRgn = 32,
+	kWindowContentRgn = 33,
+	kWindowUpdateRgn = 34,
+	kWindowOpaqueRgn = 35,
+	kWindowGlobalPortRgn = 40,
+	kWindowToolbarButtonRgn = 41
+};
+
+// Window parts (FindWindow() and the click events)
+enum {
+	inDesk = 0,
+	inNoWindow = 0,
+	inMenuBar = 1,
+	inSysWindow = 2,
+	inContent = 3,
+	inDrag = 4,
+	inGrow = 5,
+	inGoAway = 6,
+	inZoomIn = 7,
+	inZoomOut = 8,
+	inCollapseBox = 11,
+	inProxyIcon = 12,
+	inToolbarButton = 13,
+	inStructure = 15
+};
+
+// Pre-Appearance window definition IDs (NewWindow())
+enum {
+	documentProc = 0,
+	dBoxProc = 1,
+	plainDBox = 2,
+	altDBoxProc = 3,
+	noGrowDocProc = 4,
+	movableDBoxProc = 5,
+	zoomDocProc = 8,
+	zoomNoGrow = 12,
+	rDocProc = 16,
+	floatProc = 1985,
+	floatGrowProc = 1987,
+	floatZoomProc = 1989,
+	floatZoomGrowProc = 1991,
+	floatSideProc = 1993,
+	floatSideGrowProc = 1995,
+	floatSideZoomProc = 1997,
+	floatSideZoomGrowProc = 1999
+};
+
+// Window kinds (GetWindowKind())
+enum {
+	dialogKind = 2,
+	userKind = 8,
+	kDialogWindowKind = 2,
+	kApplicationWindowKind = 8
+};
+
+enum {
+	kWindowModalityNone = 0,
+	kWindowModalitySystemModal = 1,
+	kWindowModalityAppModal = 2,
+	kWindowModalityWindowModal = 3
+};
+
+enum {
+	kWindowCenterOnMainScreen = 1,
+	kWindowCenterOnParentWindow = 2,
+	kWindowCenterOnParentWindowScreen = 3,
+	kWindowCascadeOnMainScreen = 4,
+	kWindowCascadeOnParentWindow = 5,
+	kWindowCascadeOnParentWindowScreen = 6,
+	kWindowCascadeStartAtParentWindowScreen = 10,
+	kWindowAlertPositionOnMainScreen = 7,
+	kWindowAlertPositionOnParentWindow = 8,
+	kWindowAlertPositionOnParentWindowScreen = 9
+};
+
+enum {
+	kWindowActivationScopeNone = 0,
+	kWindowActivationScopeIndependent = 1,
+	kWindowActivationScopeAll = 2
+};
+
+enum {
+	kFirstWindowOfClass = -1,
+	kLastWindowOfClass = 0
+};
+
+enum {
+	kWindowDefProcType = 'WDEF'
+};
+
+// Windows and their properties
 OSStatus CreateNewWindow(WindowClass cls, WindowAttributes attr, const Rect* rect, WindowRef* newWindow);
 void DisposeWindow(WindowRef wnd);
+OSStatus ReleaseWindow(WindowRef a);
+Boolean IsValidWindowPtr(WindowRef a);
 
 void ShowWindow(WindowRef wnd);
 void HideWindow(WindowRef wnd);
 void ShowHide(WindowRef wnd, Boolean showFlag);
 Boolean IsWindowVisible(WindowRef wnd);
 
+void SelectWindow(WindowRef a);
+OSStatus CollapseWindow(WindowRef window, Boolean collapse);
+Boolean IsWindowCollapsed(WindowRef window);
+OSStatus CollapseAllWindows(Boolean collapse);
+void BringToFront(WindowRef window);
+void SendBehind(WindowRef window, WindowRef behindWindow);
+WindowRef FrontWindow(void);
 
-OSStatus SelectWindow(WindowRef a);
-OSStatus SetWindowContentColor(WindowRef a, const RGBColor * b);
-OSStatus SetWindowGroup(WindowRef a, WindowGroupRef b);
-OSStatus SetWindowGroupLevel(WindowGroupRef a, SInt32 b);
+// The window that gets the keyboard events: by default (kUserFocusAuto) the active window
+#define kUserFocusAuto ((WindowRef) -1)
+OSStatus SetUserFocusWindow(WindowRef inWindow);
+WindowRef GetUserFocusWindow(void);
+WindowRef FrontNonFloatingWindow(void);
+WindowRef ActiveNonFloatingWindow(void);
+WindowRef GetNextWindow(WindowRef window);
+// The first window of the window list: the frontmost one of all the windows, hidden ones too
+WindowRef GetWindowList(void);
+// The next window behind inWindow of the class (any class for kAllWindowClasses), a visible one if mustBeVisible
+WindowRef GetNextWindowOfClass(WindowRef inWindow, WindowClass inWindowClass, Boolean mustBeVisible);
+// The title as a Pascal string in Mac Roman, empty for a window without a title
+void GetWTitle(WindowRef window, Str255 title);
+// Application modality: while a window is application modal, the other windows of the application take no mouse clicks.
+// Begin needs a visible window; Run runs an event loop for the window until Quit is called for it.
+OSStatus BeginAppModalStateForWindow(WindowRef inWindow);
+OSStatus EndAppModalStateForWindow(WindowRef inWindow);
+OSStatus RunAppModalLoopForWindow(WindowRef inWindow);
+OSStatus QuitAppModalLoopForWindow(WindowRef inWindow);
+Boolean IsWindowActive(WindowRef window);
+OSStatus ActivateWindow(WindowRef window, Boolean inActivate);
+
+OSStatus GetWindowClass(WindowRef window, WindowClass* outClass);
+OSStatus SetWindowClass(WindowRef window, WindowClass inWindowClass);
+OSStatus GetWindowAttributes(WindowRef window, WindowAttributes* outAttributes);
+OSStatus ChangeWindowAttributes(WindowRef window, WindowAttributes setTheseAttributes, WindowAttributes clearTheseAttributes);
+
 OSStatus SetWindowTitleWithCFString(WindowRef a, CFStringRef b);
-OSStatus TransitionWindowWithOptions(WindowRef a, WindowTransitionEffect b, WindowTransitionAction c, const HIRect * d, Boolean e, TransitionWindowOptions * f);
-OSStatus CreateWindowGroup(WindowGroupAttributes a, WindowGroupRef *b);
-OSStatus GetWindowBounds(WindowRef a, WindowRegionCode b, Rect * c);
-OSStatus GetWindowEventTarget(WindowRef a);
-OSStatus GetWindowGroupLevel(WindowGroupRef a, SInt32 * b);
-WindowGroupRef GetWindowGroupOfClass(WindowClass a);
-CGrafPtr GetWindowPort(WindowRef a);
-Rect* GetWindowPortBounds(WindowRef window, Rect * bounds);
-Boolean IsValidWindowPtr(WindowRef a);
-OSStatus ReleaseWindow(WindowRef a);
+OSStatus CopyWindowTitleAsCFString(WindowRef inWindow, CFStringRef* outString);
 
+OSStatus SetWindowProperty(WindowRef window, OSType propertyCreator, OSType propertyTag, ByteCount propertySize, const void* propertyBuffer);
+OSStatus GetWindowProperty(WindowRef window, OSType propertyCreator, OSType propertyTag, ByteCount bufferSize, ByteCount* actualSize, void* propertyBuffer);
+OSStatus GetWindowPropertySize(WindowRef window, OSType propertyCreator, OSType propertyTag, ByteCount* size);
+OSStatus RemoveWindowProperty(WindowRef window, OSType propertyCreator, OSType propertyTag);
+
+long GetWRefCon(WindowRef window);
+
+// Position and size, in global (screen) coordinates
+OSStatus GetWindowBounds(WindowRef a, WindowRegionCode b, Rect * c);
+OSStatus SetWindowBounds(WindowRef window, WindowRegionCode regionCode, const Rect* globalBounds);
+OSStatus MoveWindowStructure(WindowRef window, SInt16 hGlobal, SInt16 vGlobal);
+OSStatus RepositionWindow(WindowRef window, WindowRef parentWindow, WindowPositionMethod method);
+void MoveWindow(WindowRef window, short hGlobal, short vGlobal, Boolean front);
+void SizeWindow(WindowRef window, short w, short h, Boolean fUpdate);
+OSStatus GetWindowGreatestAreaDevice(WindowRef inWindow, WindowRegionCode inRegion, void* outGreatestDevice, Rect* outGreatestDeviceRect);
+
+Rect* GetWindowPortBounds(WindowRef window, Rect * bounds);
+
+// Window groups
+OSStatus SetWindowContentColor(WindowRef a, const RGBColor * b);
+OSStatus GetWindowContentColor(WindowRef window, RGBColor* color);
+OSStatus SetWindowGroup(WindowRef a, WindowGroupRef b);
+WindowGroupRef GetWindowGroup(WindowRef window);
+OSStatus SetWindowGroupLevel(WindowGroupRef a, SInt32 b);
+OSStatus GetWindowGroupLevel(WindowGroupRef a, SInt32 * b);
+OSStatus CreateWindowGroup(WindowGroupAttributes a, WindowGroupRef *b);
+WindowGroupRef GetWindowGroupOfClass(WindowClass a);
+OSStatus RetainWindowGroup(WindowGroupRef inGroup);
+OSStatus ReleaseWindowGroup(WindowGroupRef inGroup);
+
+// Where the structure of a window and the program are 32-bit only: the classic Window Manager
+#ifndef __LP64__
+OSStatus GetWindowRegion(WindowRef window, WindowRegionCode inRegionCode, RgnHandle ioWinRgn);
+SInt16 GetWindowKind(WindowRef window);
+void SetWindowKind(WindowRef window, SInt16 wKind);
+WindowRef NewWindow(void* wStorage, const Rect* boundsRect, ConstStr255Param title, Boolean visible, short theProc, WindowRef behind, Boolean goAwayFlag, SRefCon refCon);
+WindowRef NewCWindow(void* wStorage, const Rect* boundsRect, ConstStr255Param title, Boolean visible, short procID, WindowRef behind, Boolean goAwayFlag, SRefCon refCon);
+WindowRef GetNewWindow(short windowID, void* wStorage, WindowRef behind);
+WindowRef GetNewCWindow(short windowID, void* wStorage, WindowRef behind);
+void SetWTitle(WindowRef window, ConstStr255Param title);
+void ZoomWindow(WindowRef window, WindowPartCode partCode, Boolean front);
+void HiliteWindow(WindowRef window, Boolean fHilite);
+long GrowWindow(WindowRef window, Point startPt, const Rect* bBox);
+void DrawGrowIcon(WindowRef window);
+WindowPartCode FindWindow(Point thePoint, WindowRef* window);
+void DragWindow(WindowRef window, Point startPt, const Rect* boundsRect);
+Boolean TrackGoAway(WindowRef window, Point thePt);
+Boolean TrackBox(WindowRef window, Point thePt, WindowPartCode partCode);
+WindowRef GetFrontWindowOfClass(WindowClass inWindowClass, Boolean mustBeVisible);
+Boolean IsWindowUpdatePending(WindowRef window);
+Boolean IsWindowHilited(WindowRef window);
+RgnHandle GetGrayRgn(void);
+long PinRect(const Rect* theRect, Point thePt);
+#endif
+OSStatus HIWindowFlush(WindowRef inWindow);
+OSStatus TransitionWindowWithOptions(WindowRef a, WindowTransitionEffect b, WindowTransitionAction c, const HIRect * d, Boolean e, TransitionWindowOptions * f);
+
+// Invalidation. The window's update region collects what must be redrawn; the redraw is requested
+// of the window's event handlers (kEventWindowDrawContent, kEventWindowUpdate).
+#ifndef __LP64__
+OSStatus InvalWindowRect(WindowRef window, const Rect* bounds);
+OSStatus InvalWindowRgn(WindowRef window, RgnHandle region);
+OSStatus ValidWindowRect(WindowRef window, const Rect* bounds);
+OSStatus ValidWindowRgn(WindowRef window, RgnHandle region);
+// The same on the window of the current port
+void InvalRect(const Rect* badRect);
+void InvalRgn(RgnHandle badRgn);
+void ValidRect(const Rect* goodRect);
+void ValidRgn(RgnHandle goodRgn);
+
+// A window's port (32-bit only)
+CGrafPtr GetWindowPort(WindowRef a);
+WindowRef GetWindowFromPort(CGrafPtr port);
+void SetPortWindowPort(WindowRef window);
+void SetWRefCon(WindowRef window, long data);
+OSStatus SetThemeWindowBackground(WindowRef window, SInt16 brush, Boolean update);
+void BeginUpdate(WindowRef window);
+void EndUpdate(WindowRef window);
+
+// The low-level routines of the Window Manager (32-bit only): the visible region of a window's port (CalcVis), of it and the
+// windows behind it (CalcVisBehind), and the redrawing of what clobberedRgn (global) uncovered (PaintOne, PaintBehind)
+void CalcVis(WindowRef window);
+void CalcVisBehind(WindowRef startWindow, RgnHandle clobberedRgn);
+void PaintOne(WindowRef window, RgnHandle clobberedRgn);
+void PaintBehind(WindowRef startWindow, RgnHandle clobberedRgn);
+#endif
 
 #ifdef __cplusplus
 }
 #endif
 
-#pragma pack()
+#pragma pack(pop)
 
 #endif
-

@@ -18,17 +18,47 @@
 */
 
 #import <SceneKit/SCNCamera.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SCNCamera
 
+@synthesize fieldOfView = _fieldOfView;
+@synthesize zNear = _zNear;
+@synthesize zFar = _zFar;
+@synthesize orthographicScale = _orthographicScale;
+@synthesize usesOrthographicProjection = _usesOrthographicProjection;
+@synthesize projectionTransform = _projectionTransform;
+
+- (instancetype)init
+{
+    if ((self = [super init])) {
+        _fieldOfView = 60;
+        _zNear = 1;
+        _zFar = 100;
+        _orthographicScale = 1;
+        _projectionTransform = (CATransform3D){ .m11 = 1, .m22 = 1, .m33 = 1, .m44 = 1 };
+    }
+    return self;
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

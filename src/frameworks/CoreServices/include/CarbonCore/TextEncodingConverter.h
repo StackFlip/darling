@@ -34,7 +34,14 @@ OSStatus TECConvertText(TECObjectRef encodingConverter, ConstTextPtr inputBuffer
 
 OSStatus TECFlushText(TECObjectRef encodingConverter, TextPtr outputBuffer, ByteCount outputBufferLength, ByteCount *actualOutputLength);
 
+OSStatus TECClearConverterContextInfo(TECObjectRef encodingConverter);
+
+OSStatus TECGetTextEncodingFromInternetName(TextEncoding *encoding, ConstStr255Param internetName);
+
 OSStatus TECDisposeConverter(TECObjectRef newEncodingConverter);
+
+// The encodings the web uses in a region, the preferred one first.
+OSStatus TECGetWebTextEncodings(RegionCode locale, TextEncoding *availableEncodings, ItemCount maxAvailableEncodings, ItemCount *actualAvailableEncodings);
 
 #ifdef __cplusplus
 }

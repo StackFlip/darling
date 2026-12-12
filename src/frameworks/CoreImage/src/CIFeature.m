@@ -18,15 +18,37 @@
 */
 
 #import <CoreImage/CIFeature.h>
+#import <darling-stub-forwarding.h>
+
+NSString *const CIFeatureTypeFace = @"Face";
+NSString *const CIFeatureTypeRectangle = @"Rectangle";
+NSString *const CIFeatureTypeQRCode = @"QRCode";
+NSString *const CIFeatureTypeText = @"Text";
 
 @implementation CIFeature
 
+- (NSString *)type {
+    return nil;
+}
+
+- (CGRect)bounds {
+    return CGRectMake(0, 0, 0, 0);
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation {
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

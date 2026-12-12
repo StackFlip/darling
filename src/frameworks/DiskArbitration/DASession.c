@@ -1,16 +1,17 @@
 #include "DASession.h"
+#include <DiskArbitration/DiskArbitration.h>
 #include <stddef.h>
 #include <string.h>
 #include <CoreFoundation/CFRuntime.h>
 #include <CoreFoundation/CFBase.h>
 
-struct _DASession
-{
-  CFRuntimeBase _parent;
-  const CFArrayCallBacks *_callBacks;
-};
+#include "DAPrivate.h"
+#include "DAProtocol.h"
 
 static CFTypeID _kDASessionTypeID = 0;
+
+// DADisk.c
+extern void _DADiskInitializeMatchObjects(void);
 static void DASessionFinalize(CFTypeRef cf);
 static Boolean DASessionEqual(CFTypeRef cf1, CFTypeRef cf2);
 static CFHashCode DASessionHash(CFTypeRef cf);
@@ -35,11 +36,12 @@ DASessionInitialize (void)
 	_kDASessionTypeID = _CFRuntimeRegisterClass (&DASessionClass);
 }
 
-#define DASESSION_SIZE sizeof(struct _DASession) - sizeof(CFRuntimeBase)
+#define DASESSION_SIZE sizeof(struct __DASession) - sizeof(CFRuntimeBase)
 
 static void
 DASessionFinalize (CFTypeRef cf)
 {
+	_DASessionDisconnect((DASessionRef) cf);
 }
 
 static Boolean
@@ -68,28 +70,16 @@ CFTypeID DASessionGetTypeID(void)
 DASessionRef DASessionCreate(CFAllocatorRef allocator)
 {
 	DASessionRef new;
+
+	_DADiskInitializeMatchObjects();
 	
 	new = (DASessionRef) _CFRuntimeCreateInstance (allocator, _kDASessionTypeID,
 												DASESSION_SIZE, 0);
-	
+	if (new == NULL)
+		return NULL;
+
+	_DASessionConnect(new);
 	return new;
-}
-
-void DASessionScheduleWithRunLoop(DASessionRef session,
-		CFRunLoopRef runLoop, CFStringRef runLoopMode)
-{
-	
-}
-
-void DASessionUnscheduleFromRunLoop(DASessionRef session,
-		CFRunLoopRef runLoop, CFStringRef runLoopMode)
-{
-	
-}
-
-void DASessionSetDispatchQueue(DASessionRef session, dispatch_queue_t queue)
-{
-	
 }
 
 struct _DAApprovalSession
@@ -156,6 +146,8 @@ CFTypeID DAApprovalSessionGetTypeID(void)
 DAApprovalSessionRef DAApprovalSessionCreate(CFAllocatorRef allocator)
 {
 	DAApprovalSessionRef new;
+
+	_DADiskInitializeMatchObjects();
 	
 	new = (DAApprovalSessionRef) _CFRuntimeCreateInstance (allocator,
 												_kDAApprovalSessionTypeID,
@@ -175,3 +167,14 @@ void DAApprovalSessionUnscheduleFromRunLoop(DAApprovalSessionRef session,
 {
 	
 }
+
+/* Mount approval and peek callbacks are accepted and never called: Darling's DiskArbitration mounts nothing and
+   has no probing phase. */
+void DARegisterDiskMountApprovalCallback(DASessionRef session, CFDictionaryRef match, DADiskMountApprovalCallback callback, void *context)
+{
+}
+
+void DARegisterDiskPeekCallback(DASessionRef session, CFDictionaryRef match, CFIndex order, DADiskPeekCallback callback, void *context)
+{
+}
+

@@ -33,15 +33,73 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 extern "C" {
 #endif
 
-OSErr UCConvertUTCDateTimeToCFAbsoluteTime(const UTCDateTimePtr in, CFAbsoluteTime* out);
+// seconds since the start of 1904, local time
+typedef SInt64 LongDateTime;
+
+OSErr UCConvertUTCDateTimeToCFAbsoluteTime(const UTCDateTime* in, CFAbsoluteTime* out);
 OSErr UCConvertSecondsToCFAbsoluteTime(uint32_t seconds, CFAbsoluteTime* out);
-OSErr UCConvertLongDateTimeToCFAbsoluteTime(int64_t seconds, CFAbsoluteTime* out);
+OSErr UCConvertLongDateTimeToCFAbsoluteTime(LongDateTime seconds, CFAbsoluteTime* out);
 OSErr UCConvertCFAbsoluteTimeToUTCDateTime(CFAbsoluteTime in, UTCDateTimePtr out);
 OSErr UCConvertCFAbsoluteTimeToSeconds(CFAbsoluteTime in, uint32_t* out);
-OSErr UCConvertCFAbsoluteTimeToLongDateTime(CFAbsoluteTime in, int64_t* out);
+OSErr UCConvertCFAbsoluteTimeToLongDateTime(CFAbsoluteTime in, LongDateTime* out);
 
 // Seconds since 1.1.1904
 void GetDateTime(unsigned long* secs);
+
+#ifndef __LP64__
+// A date and time broken into fields; dayOfWeek is 1 for Sunday to 7 for Saturday.
+struct DateTimeRec {
+	short year;
+	short month;
+	short day;
+	short hour;
+	short minute;
+	short second;
+	short dayOfWeek;
+};
+typedef struct DateTimeRec DateTimeRec;
+
+OSErr ReadDateTime(unsigned long* time);
+void GetTime(DateTimeRec* d);
+void DateToSeconds(const DateTimeRec* d, unsigned long* secs);
+void SecondsToDate(unsigned long secs, DateTimeRec* d);
+
+// A date with a 64-bit range. list holds era, year, month, day, hour, minute, second, day of week, day of year, week of year,
+// pm and three reserved fields.
+struct LongDateFields {
+	short era;
+	short year;
+	short month;
+	short day;
+	short hour;
+	short minute;
+	short second;
+	short dayOfWeek;
+	short dayOfYear;
+	short weekOfYear;
+	short pm;
+	short res1;
+	short res2;
+	short res3;
+};
+union LongDateRec {
+	struct LongDateFields ld;
+	short list[14];
+};
+typedef union LongDateRec LongDateRec;
+
+// Dates and times as text, in the formats of intlHandle (an 'itl0' record for the short date and the time, an 'itl1' record
+// for the long and abbreviated dates), or with a NULL handle of resource 0 of that type, or of the United States
+typedef SInt8 DateForm;
+enum { shortDate = 0, longDate = 1, abbrevDate = 2 };
+void DateString(long dateTime, DateForm longFlag, Str255 result, Handle intlHandle);
+void TimeString(long dateTime, Boolean wantSeconds, Str255 result, Handle intlHandle);
+void LongDateString(const LongDateTime* dateTime, DateForm longFlag, Str255 result, Handle intlHandle);
+void LongTimeString(const LongDateTime* dateTime, Boolean wantSeconds, Str255 result, Handle intlHandle);
+
+// Fields beyond their range carry into the next unit, like DateToSeconds; the era is not used.
+void LongDateToSeconds(const LongDateRec* lDate, LongDateTime* lSecs);
+#endif
 
 #ifdef __cplusplus
 }

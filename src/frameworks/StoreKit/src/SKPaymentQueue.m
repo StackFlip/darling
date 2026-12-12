@@ -18,17 +18,56 @@
 */
 
 #import <StoreKit/SKPaymentQueue.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SKPaymentQueue
 
++ (instancetype)defaultQueue
+{
+    static SKPaymentQueue *queue = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = [[self alloc] init];
+    });
+    return queue;
+}
+
++ (BOOL)canMakePayments
+{
+    return NO;
+}
+
+- (NSArray *)transactions
+{
+    return @[];
+}
+
+- (void)addTransactionObserver:(id)observer
+{
+}
+
+- (void)removeTransactionObserver:(id)observer
+{
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

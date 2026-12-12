@@ -5900,6 +5900,14 @@ GLAPI void APIENTRY glFlushMappedBufferRangeAPPLE (GLenum target, GLintptr offse
 #endif
 #endif /* GL_APPLE_flush_buffer_range */
 
+#ifndef GL_APPLE_flush_render
+#define GL_APPLE_flush_render 1
+typedef void (APIENTRYP PFNGLSWAPAPPLEPROC) (void);
+#ifdef GL_GLEXT_PROTOTYPES
+GLAPI void APIENTRY glSwapAPPLE (void);
+#endif
+#endif /* GL_APPLE_flush_render */
+
 #ifndef GL_APPLE_object_purgeable
 #define GL_APPLE_object_purgeable 1
 #define GL_BUFFER_OBJECT_APPLE            0x85B3
@@ -11138,6 +11146,14 @@ GLAPI void APIENTRY glTextureImage2DMultisampleCoverageNV (GLuint texture, GLenu
 GLAPI void APIENTRY glTextureImage3DMultisampleCoverageNV (GLuint texture, GLenum target, GLsizei coverageSamples, GLsizei colorSamples, GLint internalFormat, GLsizei width, GLsizei height, GLsizei depth, GLboolean fixedSampleLocations);
 #endif
 #endif /* GL_NV_texture_multisample */
+
+#ifndef GL_EXT_texture_rectangle
+#define GL_EXT_texture_rectangle 1
+#define GL_TEXTURE_RECTANGLE_EXT          0x84F5
+#define GL_TEXTURE_BINDING_RECTANGLE_EXT  0x84F6
+#define GL_PROXY_TEXTURE_RECTANGLE_EXT    0x84F7
+#define GL_MAX_RECTANGLE_TEXTURE_SIZE_EXT 0x84F8
+#endif /* GL_EXT_texture_rectangle */
 
 #ifndef GL_NV_texture_rectangle
 #define GL_NV_texture_rectangle 1

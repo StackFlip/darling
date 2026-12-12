@@ -95,12 +95,6 @@ void* DisposeCanCalibrateUPP(void)
     return NULL;
 }
 
-void* DisposeNColorChangedUPP(void)
-{
-    if (verbose) puts("STUB: DisposeNColorChangedUPP called");
-    return NULL;
-}
-
 void* FCAddCollection(void)
 {
     if (verbose) puts("STUB: FCAddCollection called");
@@ -161,12 +155,6 @@ void* FPShowHideFontPanel(void)
     return NULL;
 }
 
-void* GetColor(void)
-{
-    if (verbose) puts("STUB: GetColor called");
-    return NULL;
-}
-
 void* GetHandleApplicationEventsUPP(void)
 {
     if (verbose) puts("STUB: GetHandleApplicationEventsUPP called");
@@ -197,21 +185,9 @@ void* InvokeCanCalibrateUPP(void)
     return NULL;
 }
 
-void* InvokeNColorChangedUPP(void)
-{
-    if (verbose) puts("STUB: InvokeNColorChangedUPP called");
-    return NULL;
-}
-
 void* LoadNSTypographyBundle(void)
 {
     if (verbose) puts("STUB: LoadNSTypographyBundle called");
-    return NULL;
-}
-
-void* NPickColor(void)
-{
-    if (verbose) puts("STUB: NPickColor called");
     return NULL;
 }
 
@@ -230,12 +206,6 @@ void* NewCalibrateUPP(void)
 void* NewCanCalibrateUPP(void)
 {
     if (verbose) puts("STUB: NewCanCalibrateUPP called");
-    return NULL;
-}
-
-void* NewNColorChangedUPP(void)
-{
-    if (verbose) puts("STUB: NewNColorChangedUPP called");
     return NULL;
 }
 
@@ -262,3 +232,206 @@ void* _SoftLinkingLoadBundleFromLocation(void)
     if (verbose) puts("STUB: _SoftLinkingLoadBundleFromLocation called");
     return NULL;
 }
+
+#ifndef __LP64__
+
+#import <Foundation/Foundation.h>
+#import <objc/message.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <pthread.h>
+
+// NPickColor() shows the colour panel of the application framework, which is not linked: the Carbon framework
+// loads it when a colour is first picked, as it does for Navigation Services. The panel is run as a modal
+// window with the buttons OK and Cancel in its accessory view. When the user accepts the dialog, the program
+// gets the colour that the panel has, as a 16 bit RGB colour, and newColorChosen says so.
+
+enum { kPanelAccepted = 1, kPanelCancelled = 0 };
+
+// The buttons of the accessory view send these
+@interface CarbonColorPickerButtons : NSObject
+- (void) accept: (id) sender;
+- (void) cancel: (id) sender;
+@end
+
+static void stopModal(NSInteger code)
+{
+	id app = ((id (*)(id, SEL)) objc_msgSend)(NSClassFromString(@"NSApplication"), @selector(sharedApplication));
+
+	((void (*)(id, SEL, NSInteger)) objc_msgSend)(app, @selector(stopModalWithCode:), code);
+}
+
+@implementation CarbonColorPickerButtons
+- (void) accept: (id) sender
+{
+	stopModal(kPanelAccepted);
+}
+
+- (void) cancel: (id) sender
+{
+	stopModal(kPanelCancelled);
+}
+@end
+
+static id newObject(NSString* className, CGRect frame)
+{
+	id object = ((id (*)(id, SEL)) objc_msgSend)(NSClassFromString(className), @selector(alloc));
+
+	return ((id (*)(id, SEL, CGRect)) objc_msgSend)(object, @selector(initWithFrame:), frame);
+}
+
+static id makeButton(NSString* title, CGRect frame, id target, SEL action, NSString* keyEquivalent)
+{
+	id button = newObject(@"NSButton", frame);
+
+	((void (*)(id, SEL, NSString*)) objc_msgSend)(button, @selector(setTitle:), title);
+	((void (*)(id, SEL, NSUInteger)) objc_msgSend)(button, @selector(setBezelStyle:), 1 /* NSRoundedBezelStyle */);
+	((void (*)(id, SEL, id)) objc_msgSend)(button, @selector(setTarget:), target);
+	((void (*)(id, SEL, SEL)) objc_msgSend)(button, @selector(setAction:), action);
+	((void (*)(id, SEL, NSString*)) objc_msgSend)(button, @selector(setKeyEquivalent:), keyEquivalent);
+	return [button autorelease];
+}
+
+static id makeColor(const RGBColor* rgb)
+{
+	return ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat)) objc_msgSend)(NSClassFromString(@"NSColor"),
+		@selector(colorWithCalibratedRed:green:blue:alpha:), rgb->red / 65535.0f, rgb->green / 65535.0f,
+		rgb->blue / 65535.0f, 1.0f);
+}
+
+static UInt16 toComponent(CGFloat value)
+{
+	if (value <= 0)
+		return 0;
+	if (value >= 1)
+		return 65535;
+	return (UInt16) (value * 65535.0f + 0.5f);
+}
+
+// The colour the panel has, as the 16 bit RGB colour of the Color Picker
+static BOOL readColor(id color, RGBColor* rgb)
+{
+	CGFloat red = 0, green = 0, blue = 0, alpha = 0;
+
+	color = ((id (*)(id, SEL, NSString*)) objc_msgSend)(color, @selector(colorUsingColorSpaceName:), @"NSCalibratedRGBColorSpace");
+	if (!color)
+		return NO;
+	((void (*)(id, SEL, CGFloat*, CGFloat*, CGFloat*, CGFloat*)) objc_msgSend)(color,
+		@selector(getRed:green:blue:alpha:), &red, &green, &blue, &alpha);
+	rgb->red = toComponent(red);
+	rgb->green = toComponent(green);
+	rgb->blue = toComponent(blue);
+	return YES;
+}
+
+static BOOL appKitLoaded;
+static pthread_once_t appKitOnce = PTHREAD_ONCE_INIT;
+
+static void loadAppKit(void)
+{
+	appKitLoaded = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY | RTLD_GLOBAL) != NULL;
+}
+
+static BOOL runColorPanel(NColorPickerInfo* info)
+{
+	BOOL accepted = NO;
+	NSAutoreleasePool* pool;
+
+	pthread_once(&appKitOnce, loadAppKit);
+	if (!appKitLoaded)
+		return NO;
+
+	pool = [[NSAutoreleasePool alloc] init];
+	{
+		Class panelClass = NSClassFromString(@"NSColorPanel");
+		id app = ((id (*)(id, SEL)) objc_msgSend)(NSClassFromString(@"NSApplication"), @selector(sharedApplication));
+		id panel, accessory;
+		CarbonColorPickerButtons* buttons = [[CarbonColorPickerButtons alloc] init];
+		CFStringRef prompt = CFStringCreateWithPascalString(NULL, info->prompt, kCFStringEncodingMacRoman);
+
+		if (!panelClass || !app)
+		{
+			[buttons release];
+			[pool drain];
+			return NO;
+		}
+		panel = ((id (*)(id, SEL)) objc_msgSend)(panelClass, @selector(sharedColorPanel));
+		((void (*)(id, SEL, id)) objc_msgSend)(panel, @selector(setColor:), makeColor(&info->theColor.color.rgb));
+		if (prompt && CFStringGetLength(prompt) > 0)
+			((void (*)(id, SEL, NSString*)) objc_msgSend)(panel, @selector(setTitle:), (NSString*) prompt);
+		if (prompt)
+			CFRelease(prompt);
+
+		accessory = [newObject(@"NSView", CGRectMake(0, 0, 220, 40)) autorelease];
+		((void (*)(id, SEL, id)) objc_msgSend)(accessory, @selector(addSubview:),
+			makeButton(@"Cancel", CGRectMake(20, 8, 90, 24), buttons, @selector(cancel:), @"\033"));
+		((void (*)(id, SEL, id)) objc_msgSend)(accessory, @selector(addSubview:),
+			makeButton(@"OK", CGRectMake(120, 8, 90, 24), buttons, @selector(accept:), @"\r"));
+		((void (*)(id, SEL, id)) objc_msgSend)(panel, @selector(setAccessoryView:), accessory);
+		((void (*)(id, SEL, id)) objc_msgSend)(panel, @selector(makeKeyAndOrderFront:), nil);
+
+		if (((NSInteger (*)(id, SEL, id)) objc_msgSend)(app, @selector(runModalForWindow:), panel) == kPanelAccepted)
+		{
+			RGBColor rgb;
+			id color = ((id (*)(id, SEL)) objc_msgSend)(panel, @selector(color));
+
+			if (readColor(color, &rgb))
+			{
+				info->theColor.color.rgb = rgb;
+				accepted = YES;
+			}
+		}
+		((void (*)(id, SEL, id)) objc_msgSend)(panel, @selector(orderOut:), nil);
+		((void (*)(id, SEL, id)) objc_msgSend)(panel, @selector(setAccessoryView:), nil);
+		[buttons release];
+	}
+	[pool drain];
+	return accepted;
+}
+
+// NPickColor() returns when the dialog is closed. Cancelling leaves the colour as it was.
+OSErr NPickColor(NColorPickerInfo* theColorInfo)
+{
+	if (theColorInfo == NULL)
+		return paramErr;
+	theColorInfo->newColorChosen = runColorPanel(theColorInfo);
+	return noErr;
+}
+
+Boolean GetColor(Point where, ConstStr255Param prompt, const RGBColor* inColor, RGBColor* outColor)
+{
+	NColorPickerInfo info;
+
+	if (inColor == NULL || outColor == NULL)
+		return false;
+	memset(&info, 0, sizeof(info));
+	info.theColor.color.rgb = *inColor;
+	info.placeWhere = (where.h == 0 && where.v == 0) ? kCenterOnMainScreen : kAtSpecifiedOrigin;
+	info.dialogOrigin = where;
+	if (prompt != NULL)
+		memcpy(info.prompt, prompt, (size_t) prompt[0] + 1);
+	if (NPickColor(&info) == noErr && info.newColorChosen) {
+		*outColor = info.theColor.color.rgb;
+		return true;
+	}
+	*outColor = *inColor;
+	return false;
+}
+
+#undef NewNColorChangedUPP
+#undef DisposeNColorChangedUPP
+#undef InvokeNColorChangedUPP
+NColorChangedUPP NewNColorChangedUPP(NColorChangedProcPtr userRoutine)
+{
+    return userRoutine;
+}
+
+void DisposeNColorChangedUPP(NColorChangedUPP userUPP)
+{
+}
+
+void InvokeNColorChangedUPP(SRefCon userData, NPMColor* newColor, NColorChangedUPP userUPP)
+{
+    (*userUPP)(userData, newColor);
+}
+#endif

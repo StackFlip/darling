@@ -18,17 +18,44 @@
 */
 
 #import <SceneKit/SCNMaterialProperty.h>
+#import <darling-stub-forwarding.h>
 
 @implementation SCNMaterialProperty
 
+@synthesize contents = _contents;
+@synthesize intensity = _intensity;
+
+- (instancetype)init
+{
+    if ((self = [super init]))
+        _intensity = 1;
+    return self;
+}
+
+- (void)dealloc
+{
+    [_contents release];
+    [super dealloc];
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [NSMethodSignature signatureWithObjCTypes: "v@:"];
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation
 {
-    NSLog(@"Stub called: %@ in %@", NSStringFromSelector([anInvocation selector]), [self class]);
+    DarlingStubForwardInvocation(self, anInvocation);
+}
+
++ (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+{
+    return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);
+}
+
++ (void)forwardInvocation:(NSInvocation *)anInvocation
+{
+    DarlingStubForwardInvocation(self, anInvocation);
 }
 
 @end

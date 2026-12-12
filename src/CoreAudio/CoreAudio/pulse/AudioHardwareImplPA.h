@@ -23,6 +23,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include "PADispatchMainLoop.h"
 #include "PADeviceRegistry.h"
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -31,6 +32,9 @@ class PADispatchMainLoop;
 
 // A device's stream object has the ID kPAStreamObjectBase | <device ID>.
 static const AudioObjectID kPAStreamObjectBase = 0x44410000u;
+
+// Whether hardware may be taken for exclusive use by this process (kAudioHardwarePropertyHogModeIsAllowed).
+bool PAHogModeIsAllowed();
 
 // Defined in AudioHardware.cpp. Shared so AudioHardwareImplPA can add/remove
 // dynamically-discovered PulseAudio devices from the same object map used
@@ -51,9 +55,9 @@ public:
 	OSStatus setPropertyData(const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize,
 		const void* inQualifierData, UInt32 inDataSize, const void* inData) override;
 
-	void getPAContext(void (^cb)(pa_context*));
+	void getPAContext(const std::function<void(pa_context*)>& cb);
 	// Runs the block on the PulseAudio queue and waits for it (directly, if already on that queue).
-	void syncPA(void (^block)(void));
+	void syncPA(const std::function<void()>& block);
 	bool onPAQueue() const { return m_loop && m_loop->onQueue(); }
 	// The PulseAudio sink/source streams connect to; nullptr selects the server default.
 	virtual const char* paDeviceName() const { return nullptr; }
@@ -72,7 +76,17 @@ public:
 	// All currently-known dynamically-discovered device AudioObjectIDs
 	// (does not include the 3 fixed role IDs +1/+2/+3).
 	std::vector<AudioObjectID> allDeviceIds() const;
+
+	// The device that PulseAudio's default sink (or source) is, or kAudioObjectUnknown when it is not known.
+	AudioObjectID defaultDeviceId(bool input, bool* serverReachable = nullptr);
+	// The device with the UID, or kAudioObjectUnknown.
+	AudioObjectID deviceForUID(CFStringRef uid);
+	// Makes the device the default sink (or source) of PulseAudio.
+	OSStatus setDefaultDevice(AudioObjectID device, bool input);
+	OSStatus isPropertySettable(const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable) override;
 protected:
+	// Called after IO of the device has started or stopped, from the thread that did it.
+	virtual void ioStateChanged() {}
 	AudioHardwareStream* createStream(AudioDeviceIOProc callback, void* clientData) override;
 	bool validateFormat(const AudioStreamBasicDescription* asbd) const override;
 private:

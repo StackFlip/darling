@@ -23,6 +23,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <utility>
 #include <vector>
 
+// What AUGraphAddNode (on an open graph) and AUGraphOpen return for a description that
+// matches no audio component. The SDK header has no name for it.
+static const OSStatus kAUGraphErr_ComponentNotFound = -2005;
+
 OSStatus NewAUGraph(AUGraph* outGraph)
 {
 	if (!outGraph)
@@ -47,6 +51,16 @@ OSStatus AUGraphAddNode(AUGraph inGraph, const AudioComponentDescription* inDesc
 
 	std::lock_guard<std::recursive_mutex> lock(inGraph->mutex);
 
+	// A graph has at most one output node, whatever its subtype.
+	if (inDescription->componentType == kAudioUnitType_Output)
+	{
+		for (const auto& kv : inGraph->nodes)
+		{
+			if (kv.second.description.componentType == kAudioUnitType_Output)
+				return kAUGraphErr_OutputNodeErr;
+		}
+	}
+
 	AUNode id = inGraph->nextNodeId++;
 	AUGraphNodeEntry entry;
 	entry.id = id;
@@ -57,7 +71,7 @@ OSStatus AUGraphAddNode(AUGraph inGraph, const AudioComponentDescription* inDesc
 	{
 		entry.component = AudioComponentFindNext(nullptr, &entry.description);
 		if (!entry.component)
-			return kAUGraphErr_InvalidAudioUnit;
+			return kAUGraphErr_ComponentNotFound;
 
 		OSStatus s = AudioComponentInstanceNew(entry.component, &entry.unit);
 		if (s != noErr)
@@ -127,7 +141,7 @@ OSStatus AUGraphOpen(AUGraph inGraph)
 		AUGraphNodeEntry& entry = kv.second;
 		entry.component = AudioComponentFindNext(nullptr, &entry.description);
 
-		OSStatus s = entry.component ? AudioComponentInstanceNew(entry.component, &entry.unit) : kAUGraphErr_InvalidAudioUnit;
+		OSStatus s = entry.component ? AudioComponentInstanceNew(entry.component, &entry.unit) : kAUGraphErr_ComponentNotFound;
 		if (s != noErr)
 		{
 			for (auto& created : inGraph->nodes)
@@ -534,5 +548,65 @@ OSStatus AUGraphIsRunning(AUGraph inGraph, Boolean* outIsRunning)
 
 	std::lock_guard<std::recursive_mutex> lock(inGraph->mutex);
 	*outIsRunning = inGraph->isRunning;
+	return noErr;
+}
+
+// Additional legacy graph entry points share the canonical graph state.
+OSStatus AUGraphNewNode(AUGraph inGraph, const struct ComponentDescription* inDescription, UInt32 inClassDataSize,
+	const void* inClassData, AUNode* outNode)
+{
+	// A Carbon ComponentDescription is laid out as an AudioComponentDescription.
+	return AUGraphAddNode(inGraph, reinterpret_cast<const AudioComponentDescription*>(inDescription), outNode);
+}
+
+OSStatus AUGraphGetNodeInfo(AUGraph inGraph, AUNode inNode, struct ComponentDescription* outDescription,
+	UInt32* outClassDataSize, void** outClassData, AudioUnit* outAudioUnit)
+{
+	if (outClassDataSize != nullptr)
+		*outClassDataSize = 0;
+	if (outClassData != nullptr)
+		*outClassData = nullptr;
+	return AUGraphNodeInfo(inGraph, inNode, reinterpret_cast<AudioComponentDescription*>(outDescription), outAudioUnit);
+}
+
+OSStatus AUGraphAddRenderNotify(AUGraph inGraph, AURenderCallback inCallback, void* inRefCon)
+{
+	if (inGraph == nullptr || inCallback == nullptr)
+		return paramErr;
+	std::lock_guard<std::recursive_mutex> lock(inGraph->mutex);
+	if (!inGraph->isOpen)
+		return kAUGraphErr_CannotDoInCurrentContext;
+	for (auto& item : inGraph->nodes)
+		if (auto& node = item.second; true)
+		if (node.description.componentType == kAudioUnitType_Output)
+			return AudioUnitAddRenderNotify(node.unit, inCallback, inRefCon);
+	return kAUGraphErr_OutputNodeErr;
+}
+
+OSStatus AUGraphRemoveRenderNotify(AUGraph inGraph, AURenderCallback inCallback, void* inRefCon)
+{
+	if (inGraph == nullptr || inCallback == nullptr)
+		return paramErr;
+	std::lock_guard<std::recursive_mutex> lock(inGraph->mutex);
+	for (auto& item : inGraph->nodes)
+		if (auto& node = item.second; true)
+		if (node.description.componentType == kAudioUnitType_Output && node.unit != nullptr)
+			return AudioUnitRemoveRenderNotify(node.unit, inCallback, inRefCon);
+	return kAUGraphErr_OutputNodeErr;
+}
+
+OSStatus AUGraphGetCPULoad(AUGraph inGraph, Float32* outAverageCPULoad)
+{
+	if (inGraph == nullptr || outAverageCPULoad == nullptr)
+		return paramErr;
+	*outAverageCPULoad = 0;
+	return noErr;
+}
+
+OSStatus AUGraphGetMaxCPULoad(AUGraph inGraph, Float32* outMaxLoad)
+{
+	if (inGraph == nullptr || outMaxLoad == nullptr)
+		return paramErr;
+	*outMaxLoad = 0;
 	return noErr;
 }

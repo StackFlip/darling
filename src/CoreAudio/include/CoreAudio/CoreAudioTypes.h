@@ -1,6 +1,8 @@
 #ifndef COREAUDIOTYPES_H
 #define COREAUDIOTYPES_H
+#include <TargetConditionals.h>
 #include <MacTypes.h>
+#include <CoreFoundation/CFAvailability.h>
 
 #define COREAUDIOTYPES_VERSION 1052
 
@@ -63,6 +65,12 @@ struct AudioStreamBasicDescription
     UInt32 mReserved;
 };
 typedef struct AudioStreamBasicDescription AudioStreamBasicDescription;
+struct AudioStreamRangedDescription
+{
+    AudioStreamBasicDescription mFormat;
+    AudioValueRange mSampleRateRange;
+};
+typedef struct AudioStreamRangedDescription AudioStreamRangedDescription;
 
 
 
@@ -145,7 +153,11 @@ enum
 
 
 
+#if TARGET_RT_BIG_ENDIAN
+    kAudioFormatFlagsNativeEndian = kAudioFormatFlagIsBigEndian,
+#else
     kAudioFormatFlagsNativeEndian = 0,
+#endif
 
 
     kAudioFormatFlagsCanonical  = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked,
@@ -343,7 +355,7 @@ enum
 
 
 
-typedef UInt32 AudioChannelBitmap; enum
+typedef CF_OPTIONS(UInt32, AudioChannelBitmap)
 {
     kAudioChannelBit_Left = (1U<<0),
     kAudioChannelBit_Right = (1U<<1),
@@ -364,7 +376,7 @@ typedef UInt32 AudioChannelBitmap; enum
     kAudioChannelBit_TopBackCenter = (1U<<16),
     kAudioChannelBit_TopBackRight = (1U<<17)
 };
-typedef UInt32 AudioChannelFlags; enum
+typedef CF_OPTIONS(UInt32, AudioChannelFlags)
 {
     kAudioChannelFlags_AllOff = 0,
     kAudioChannelFlags_RectangularCoordinates = (1U<<0),

@@ -2,6 +2,7 @@
  This file is part of Darling.
 
  Copyright (C) 2017 Lubos Dolezel
+ Copyright (C) 2026 Darling Developers
 
  Darling is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by
@@ -17,8 +18,36 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include <Foundation/Foundation.h>
+#import <Foundation/Foundation.h>
+#import <CoreMedia/CMTime.h>
+#import <CoreVideo/CVPixelBuffer.h>
+#import <CoreVideo/CVBase.h>
+#import <AVFoundation/AVPlayerItemOutput.h>
 
-@interface AVPlayerItemVideoOutput : NSObject
+@class AVPlayerItemVideoOutputInternal;
+@protocol AVPlayerItemOutputPullDelegate;
 
+@interface AVPlayerItemVideoOutput : AVPlayerItemOutput {
+@private
+    AVPlayerItemVideoOutputInternal *_videoOutputInternal;
+}
+
+@property (nonatomic, readonly, weak) id<AVPlayerItemOutputPullDelegate> delegate;
+@property (nonatomic, readonly) dispatch_queue_t delegateQueue;
+
+- (instancetype)initWithPixelBufferAttributes:(NSDictionary<NSString *, id> *)pixelBufferAttributes;
+- (instancetype)initWithOutputSettings:(NSDictionary<NSString *, id> *)outputSettings;
+- (BOOL)hasNewPixelBufferForItemTime:(CMTime)itemTime;
+- (CVPixelBufferRef)copyPixelBufferForItemTime:(CMTime)itemTime itemTimeForDisplay:(CMTime *)outItemTimeForDisplay CF_RETURNS_RETAINED;
+- (CMTime)itemTimeForHostTime:(CFTimeInterval)hostTimeInSeconds;
+- (CMTime)itemTimeForCVTimeStamp:(CVTimeStamp)timestamp;
+- (void)setDelegate:(id<AVPlayerItemOutputPullDelegate>)delegate queue:(dispatch_queue_t)delegateQueue;
+- (void)requestNotificationOfMediaDataChangeWithAdvanceInterval:(NSTimeInterval)interval;
+
+@end
+
+@protocol AVPlayerItemOutputPullDelegate <NSObject>
+@optional
+- (void)outputMediaDataWillChange:(AVPlayerItemOutput *)sender;
+- (void)outputSequenceWasFlushed:(AVPlayerItemOutput *)output;
 @end

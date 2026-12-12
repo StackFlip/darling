@@ -8,17 +8,21 @@
 #include <unistd.h>
 #include "elfcalls.h"
 #include "threads.h"
+#include "native_fork.h"
+#include "dlopen_host.h"
+#include "../loader.h"
 #include <sys/un.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <time.h>
 #include <sys/time.h>
+#include <limits.h>
 
 #include <darlingserver/rpc.h>
 
 static void* dlopen_simple(const char* name)
 {
-	return dlopen(name, RTLD_LAZY);
+	return dlopen_host(name);
 }
 
 static void* dlopen_fatal(const char* name)
@@ -68,6 +72,7 @@ extern void __mldr_close_rpc_socket(int socket);
 
 extern int __mldr_create_process_lifetime_pipe(int* fds);
 extern void __mldr_close_process_lifetime_pipe(int fd);
+extern int __mldr_inherited_nofile_limit(unsigned int limits[2]);
 extern int __dserver_process_lifetime_pipe_fd;
 
 static int __dserver_get_process_lifetime_pipe() {
@@ -102,8 +107,52 @@ static int linux_gettimeofday_vdso(void* tv, void* tz)
 	return err > 0 ? -err : -22;
 }
 
+extern void __mldr_socket_bitmap_postfork_child(void);
+
+#if DARLING_EMU_GUEST32
+#include "../emu/emu_lowheap32.h"
+
+static int free_host_block(void* ptr)
+{
+	if (!emu_lowheap32_enabled() || !emu_lowheap32_owns(ptr))
+		return 0;
+	free(ptr); // mldr's free, which returns it to the low heap
+	return 1;
+}
+#endif
+
+// Host libraries run with the guest's environment but see the real Linux file
+// system, so the guest's HOME (/Users/<name>) does not exist for them and Mesa
+// (OpenGL through EGL, host Vulkan drivers such as the one under Metal) cannot
+// create its shader cache under it. Unless the user chose a cache location or
+// turned the cache off, point Mesa at the guest user's cache directory inside
+// the prefix, as seen from the host. Mesa derives all its cache layouts
+// (multi-file, single-file, database) from this directory. Only the host C
+// library's environment is changed: the guest gets the original environment
+// array, which setenv leaves untouched.
+static void set_host_shader_cache_dir(void)
+{
+	static const char *const user_choices[] = {
+		"MESA_SHADER_CACHE_DIR", "MESA_SHADER_CACHE_DISABLE",
+		"MESA_GLSL_CACHE_DIR", "MESA_GLSL_CACHE_DISABLE", "XDG_CACHE_HOME",
+	};
+	for (size_t i = 0; i < sizeof(user_choices) / sizeof(user_choices[0]); i++)
+		if (getenv(user_choices[i]))
+			return;
+	const char *prefix = getenv("DARLING_PREFIX");
+	const char *home = getenv("HOME");
+	if (!prefix || prefix[0] != '/' || !home || home[0] != '/')
+		return;
+	char dir[PATH_MAX];
+	int n = snprintf(dir, sizeof(dir), "%s%s/Library/Caches/Mesa", prefix, home);
+	if (n > 0 && (size_t) n < sizeof(dir))
+		setenv("MESA_SHADER_CACHE_DIR", dir, 0);
+}
+
 void elfcalls_make(struct elf_calls* calls)
 {
+	set_host_shader_cache_dir();
+
 	calls->dlopen = dlopen_simple;
 	calls->dlclose = dlclose;
 	calls->dlsym = dlsym;
@@ -118,7 +167,11 @@ void elfcalls_make(struct elf_calls* calls)
 	calls->darling_thread_get_stack = __darling_thread_get_stack;
 
 	calls->get_errno = get_errno;
-	calls->exit = exit;
+	// The guest has already run its own atexit handlers by the time it exits.
+	// Host atexit handlers, such as those of native libraries loaded into the
+	// process, must not run as well: in a forked child they can wait forever
+	// for threads that only existed in the parent.
+	calls->exit = _exit;
 
 	calls->malloc = malloc;
 	calls->free = free;
@@ -150,4 +203,12 @@ void elfcalls_make(struct elf_calls* calls)
 	calls->linux_getpid = __darling_cached_getpid;
 	calls->linux_gettid = __darling_cached_gettid;
 	calls->linux_pid_tid_postfork = __darling_pid_tid_postfork;
+
+	calls->native_fork = __mldr_native_fork;
+
+	calls->inherited_nofile_limit = __mldr_inherited_nofile_limit;
+	calls->postfork_child = __mldr_socket_bitmap_postfork_child;
+#if DARLING_EMU_GUEST32
+	calls->free_host_block = free_host_block;
+#endif
 }

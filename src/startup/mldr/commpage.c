@@ -9,7 +9,8 @@
 #include <tgmath.h>
 #include <string.h>
 #include <stdlib.h>
-#if defined(__i386__) || defined(__x86_64__)
+#if defined(__x86_64__)
+#include "cpu_caps_x86.h"
 #include <cpuid.h>
 #endif
 #include <unistd.h>
@@ -25,10 +26,39 @@
 #include <arm/cpu_capabilities.h>
 #else
 #include <i386/cpu_capabilities.h>
+#include <darling/commpage_caps.h>
 #endif
 
 static const char* SIGNATURE32 = "commpage 32-bit";
 static const char* SIGNATURE64 = "commpage 64-bit";
+
+// x86 guests run by the emulator backend (emu/) on a host of another architecture get the x86 commpage.
+#if (DARLING_EMU_GUEST_X86_64 || DARLING_EMU_GUEST_I386) && !defined(__x86_64__)
+#define MLDR_EMU_X86_GUEST 1
+#else
+#define MLDR_EMU_X86_GUEST 0
+#endif
+
+#if MLDR_EMU_X86_GUEST
+#define X86_64_COMM_PAGE_BASE_ADDRESS      0x00007fffffe00000ULL
+// An i386 process on the same x86 layout: the same offsets and version, at the 32-bit commpage address.
+#define X86_32_COMM_PAGE_BASE_ADDRESS      0xffff0000UL
+#define X86_64_COMM_PAGE_AREA_LENGTH       4096UL
+#define X86_64_COMM_PAGE_THIS_VERSION      14
+#define X86_64_COMM_PAGE_KER_PAGE_SHIFT    0x04D
+#define X86_64_COMM_PAGE_USR_PAGE_SHIFT_64 0x04E
+#define X86_64_CAP_MMX                     0x00000001ULL
+#define X86_64_CAP_SSE                     0x00000002ULL
+#define X86_64_CAP_SSE2                    0x00000004ULL
+#define X86_64_CAP_SSE3                    0x00000008ULL
+#define X86_64_CAP_CACHE64                 0x00000020ULL
+#define X86_64_CAP_FAST_TLS                0x00000080ULL
+#define X86_64_CAP_SSSE3                   0x00000100ULL
+#define X86_64_CAP_64BIT                   0x00000200ULL
+#define X86_64_CAP_SSE4_1                  0x00000400ULL
+#define X86_64_CAP_SSE4_2                  0x00000800ULL
+#define X86_64_CAP_IS_TRANSLATED           0x4000000000000000ULL
+#endif
 
 static uint64_t get_cpu_caps(void);
 
@@ -53,6 +83,11 @@ static unsigned get_cache_line_size(void)
 
 void commpage_setup(bool _64bit)
 {
+	commpage_setup_arch(_64bit, false);
+}
+
+void commpage_setup_arch(bool _64bit, bool emulated_x86)
+{
 	uint8_t* commpage;
 	uint64_t* cpu_caps64;
 	uint32_t* cpu_caps;
@@ -63,24 +98,37 @@ void commpage_setup(bool _64bit)
 	uint8_t *physcpus, *logcpus;
 	uint8_t *user_page_shift, *kernel_page_shift;
 	struct sysinfo si;
+	void* base = (void*)commpage_address_arch(_64bit, emulated_x86);
+	size_t length = commpage_length_arch(_64bit, emulated_x86);
 
-	uintptr_t target_addr = _64bit ? (uintptr_t)_COMM_PAGE64_BASE_ADDRESS : (uintptr_t)_COMM_PAGE32_BASE_ADDRESS;
-	size_t area_len = _64bit ? (size_t)_COMM_PAGE64_AREA_LENGTH : (size_t)_COMM_PAGE32_AREA_LENGTH;
-	commpage = (uint8_t*) mmap((void*)target_addr, area_len,
-			PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0);
-	if (commpage == MAP_FAILED && errno == EOPNOTSUPP) {
-		commpage = (uint8_t*) mmap((void*)target_addr, area_len,
-				PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-	}
-	if (commpage != MAP_FAILED && (uintptr_t)commpage != target_addr) {
-		munmap(commpage, area_len);
-		errno = EEXIST;
+	commpage = (uint8_t*) mmap(base, length, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0);
+	if (commpage == MAP_FAILED && errno == EOPNOTSUPP)
+		commpage = mmap(base, length, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	// Kernels before 4.17 ignore MAP_FIXED_NOREPLACE and treat the address as a hint.
+	if (commpage != MAP_FAILED && commpage != base)
+	{
+		munmap(commpage, length);
 		commpage = MAP_FAILED;
+		errno = EEXIST;
 	}
 	if (commpage == MAP_FAILED)
 	{
-		fprintf(stderr, "Cannot mmap commpage at 0x%lx: %s\n",
-				(unsigned long)target_addr, strerror(errno));
+#if MLDR_EMU_X86_GUEST
+		if (emulated_x86 && _64bit && (errno == ENOMEM || errno == EINVAL))
+		{
+			// the x86_64 commpage sits at the top of a 47-bit user address space, which the host kernel must offer
+			fprintf(stderr, "Cannot mmap x86_64 commpage at %p: %s (the host kernel needs a user address space of at "
+				"least 47 bits%s)\n", base, strerror(errno),
+#if defined(__aarch64__)
+				": CONFIG_ARM64_VA_BITS_48=y"
+#else
+				""
+#endif
+				);
+			exit(1);
+		}
+#endif
+		fprintf(stderr, "Cannot mmap commpage at %p: %s\n", base, strerror(errno));
 		exit(1);
 	}
 
@@ -90,7 +138,11 @@ void commpage_setup(bool _64bit)
    	cpu_caps = (uint32_t*)CGET(_COMM_PAGE_CPU_CAPABILITIES);
 
 	strcpy(signature, _64bit ? SIGNATURE64 : SIGNATURE32);
+#if MLDR_EMU_X86_GUEST
+	*version = emulated_x86 ? X86_64_COMM_PAGE_THIS_VERSION : _COMM_PAGE_THIS_VERSION;
+#else
 	*version = _COMM_PAGE_THIS_VERSION;
+#endif
 
 	ncpus = (uint8_t*)CGET(_COMM_PAGE_NCPUS);
 	long conf_cpus = sysconf(_SC_NPROCESSORS_CONF);
@@ -117,29 +169,57 @@ void commpage_setup(bool _64bit)
 	// Apple's code uses left shift logical (1 << user_page_shift) to get the page size value.
 	// Since it's very unlikely that the page size won't be a power of 2, we can use __builtin_ctzl()
 	// as a substitute for log2().
-	user_page_shift = (uint8_t*)CGET(_64bit ? _COMM_PAGE_USER_PAGE_SHIFT_64 : _COMM_PAGE_USER_PAGE_SHIFT_32);
-	kernel_page_shift = (uint8_t*)CGET(_COMM_PAGE_KERNEL_PAGE_SHIFT);
+#if MLDR_EMU_X86_GUEST
+	if (emulated_x86)
+	{
+		kernel_page_shift = (uint8_t*)(commpage + X86_64_COMM_PAGE_KER_PAGE_SHIFT);
+		user_page_shift = (uint8_t*)(commpage + X86_64_COMM_PAGE_USR_PAGE_SHIFT_64);
+	}
+	else
+#endif
+	{
+		user_page_shift = (uint8_t*)CGET(_64bit ? _COMM_PAGE_USER_PAGE_SHIFT_64 : _COMM_PAGE_USER_PAGE_SHIFT_32);
+		kernel_page_shift = (uint8_t*)CGET(_COMM_PAGE_KERNEL_PAGE_SHIFT);
+	}
 	*kernel_page_shift = *user_page_shift = (uint8_t)__builtin_ctzl(sysconf(_SC_PAGESIZE));
 
-	my_caps = get_cpu_caps();
+	unsigned cl = emulated_x86 ? 64 : get_cache_line_size();
+	if (cl != 32 && cl != 128)
+		cl = 64;
+
+#if MLDR_EMU_X86_GUEST
+	if (emulated_x86)
+	{
+		my_caps = X86_64_CAP_MMX | X86_64_CAP_SSE | X86_64_CAP_SSE2 | X86_64_CAP_SSE3 |
+			X86_64_CAP_CACHE64 | X86_64_CAP_FAST_TLS | X86_64_CAP_SSSE3 |
+			X86_64_CAP_64BIT | X86_64_CAP_SSE4_1 | X86_64_CAP_SSE4_2 |
+			X86_64_CAP_IS_TRANSLATED | ((uint64_t)(*ncpus) << kNumCPUsShift);
+	}
+	else
+#endif
+	{
+		my_caps = get_cpu_caps();
+		if (cl == 128)
+			my_caps |= kCache128;
+		else if (cl == 32)
+			my_caps |= kCache32;
+		else
+			my_caps |= kCache64;
+		my_caps |= ((uint64_t)(*ncpus) << kNumCPUsShift) & kNumCPUs;
+	}
 	if (*ncpus == 1)
 		my_caps |= kUP;
 
-	unsigned cl = get_cache_line_size();
-	if (cl == 128u)
-		my_caps |= kCache128;
-	else if (cl == 64u)
-		my_caps |= kCache64;
-	else if (cl == 32u)
-		my_caps |= kCache32;
-	my_caps |= ((uint64_t)*ncpus << kNumCPUsShift) & kNumCPUs;
-
+#if DARLING_EMU_GUEST_PPC && defined(__x86_64__)
+	// the PowerPC programs this mldr runs: arch(1), Launch Services and posix_spawn ask the commpage
+	my_caps |= DARLING_COMMPAGE_CAP_PPC_GUEST;
+#endif
+#if DARLING_EMU_GUEST_ARM64 && defined(__x86_64__)
+	my_caps |= DARLING_COMMPAGE_CAP_ARM64_GUEST;
+#endif
 	*cpu_caps = (uint32_t) my_caps;
 	*cpu_caps64 = my_caps;
-	if (cl > 0) {
-		uint16_t* cache_linesize = (uint16_t*)CGET(_COMM_PAGE_CACHE_LINESIZE);
-		*cache_linesize = (uint16_t)cl;
-	}
+	*(uint16_t*)CGET(_COMM_PAGE_CACHE_LINESIZE) = (uint16_t)cl;
 
 	if (sysinfo(&si) == 0)
 	{
@@ -147,8 +227,10 @@ void commpage_setup(bool _64bit)
 		*memsize = si.totalram * si.mem_unit;
 	}
 
-	// The commpage is only written here; guest code only reads it.
-	if (mprotect(commpage, area_len, PROT_READ) != 0)
+	// The commpage is only written here; guest code only reads it. Darling
+	// puts no routines in the text part of the area, so none of it is
+	// executable.
+	if (mprotect(commpage, length, PROT_READ) != 0)
 	{
 		fprintf(stderr, "Cannot protect commpage: %s\n", strerror(errno));
 		exit(1);
@@ -194,84 +276,10 @@ uint64_t get_cpu_caps(void)
 
 #else /* x86 */
 	{
-		union cpu_flags1 eax;
-		union cpu_flags3 ecx;
-		union cpu_flags2 edx;
-		uint32_t ebx = 0;
+		struct x86_cpu_features features;
 
-		eax.reg = ecx.reg = edx.reg = 0;
-		__cpuid(1, eax.reg, ebx, ecx.reg, edx.reg);
-
-		if (edx.mmx)
-			caps |= kHasMMX;
-		if (edx.sse)
-			caps |= kHasSSE;
-		if (edx.sse2)
-			caps |= kHasSSE2;
-		if (ecx.sse3)
-			caps |= kHasSSE3;
-		if (ecx.ssse3)
-			caps |= kHasSupplementalSSE3;
-		if (ecx.sse41)
-			caps |= kHasSSE4_1;
-		if (ecx.sse42)
-			caps |= kHasSSE4_2;
-		if (ecx.aes)
-			caps |= kHasAES;
-		if (ecx.rdrnd)
-			caps |= kHasRDRAND;
-		if (ecx.osxsave) {
-			if (ecx.avx)
-				caps |= kHasAVX1_0;
-			if (ecx.fma)
-				caps |= kHasFMA;
-			if (ecx.f16c)
-				caps |= kHasF16C;
-		}
-	}
-	{
-		uint32_t ext_max = 0, ext_ebx = 0, ext_ecx = 0, ext_edx = 0;
-		__cpuid(0x80000000u, ext_max, ext_ebx, ext_ecx, ext_edx);
-		if (ext_max >= 0x80000001u) {
-			uint32_t ext_eax = 0;
-			__cpuid(0x80000001u, ext_eax, ext_ebx, ext_ecx, ext_edx);
-			if (ext_edx & (1u << 29))
-				caps |= k64Bit;
-		}
-	}
-	{
-		uint32_t max_leaf = 0, leaf0_b = 0, leaf0_c = 0, leaf0_d = 0;
-		__cpuid(0u, max_leaf, leaf0_b, leaf0_c, leaf0_d);
-		if (max_leaf >= 7u) {
-			union cpu_flags4 ebx;
-			union cpu_flags5 ecx;
-			uint32_t edx = 0, eax = 0;
-
-			ebx.reg = 0;
-			ecx.reg = 0;
-			__cpuid_count(7u, 0u, eax, ebx.reg, ecx.reg, edx);
-
-			if (ebx.erms)
-				caps |= kHasENFSTRG;
-			if (ebx.avx2 && (caps & kHasAVX1_0))
-				caps |= kHasAVX2_0;
-			if (ebx.bmi1)
-				caps |= kHasBMI1;
-			if (ebx.bmi2)
-				caps |= kHasBMI2;
-			if (ebx.rtm)
-				caps |= kHasRTM;
-			if (ebx.hle)
-				caps |= kHasHLE;
-			if (ebx.rdseed)
-				caps |= kHasRDSEED;
-			if (ebx.adx)
-				caps |= kHasADX;
-			if (ebx.mpx)
-				caps |= kHasMPX;
-			if (ebx.sgx)
-				caps |= kHasSGX;
-		}
+		x86_cpu_features_read(&features);
+		caps = x86_cpu_caps_decode(&features);
 	}
 #endif /* __aarch64__ */
 
@@ -280,6 +288,33 @@ uint64_t get_cpu_caps(void)
 
 unsigned long commpage_address(bool _64bit)
 {
+	return commpage_address_arch(_64bit, false);
+}
+
+unsigned long commpage_address_arch(bool _64bit, bool emulated_x86)
+{
+#if MLDR_EMU_X86_GUEST
+	if (emulated_x86)
+		return _64bit ? X86_64_COMM_PAGE_BASE_ADDRESS : X86_32_COMM_PAGE_BASE_ADDRESS;
+#else
+	(void)emulated_x86;
+#endif
 	return _64bit ? _COMM_PAGE64_BASE_ADDRESS : _COMM_PAGE32_BASE_ADDRESS;
+}
+
+unsigned long commpage_length(bool _64bit)
+{
+	return commpage_length_arch(_64bit, false);
+}
+
+unsigned long commpage_length_arch(bool _64bit, bool emulated_x86)
+{
+#if MLDR_EMU_X86_GUEST
+	if (emulated_x86)
+		return X86_64_COMM_PAGE_AREA_LENGTH;
+#else
+	(void)emulated_x86;
+#endif
+	return _64bit ? _COMM_PAGE64_AREA_LENGTH : _COMM_PAGE32_AREA_LENGTH;
 }
 

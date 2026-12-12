@@ -54,10 +54,21 @@ extern const CFStringRef _kLSArchitecturePowerPC64Value;
 extern const CFStringRef _kLSArchitecturei386Value;
 extern const CFStringRef _kLSArchitecturex86_64Value;
 extern const CFStringRef _kLSArchitectureUnknownValue;
+extern const CFStringRef _kLSPersistenceSuppressRelaunchAtLoginKey;
 
 extern const CFStringRef _kLSArchitectureKey;
 
 extern const CFStringRef _kLSPIDKey;
+
+// Key of the options dictionary of the private open calls: a true value opens
+// the item without bringing the application to the front.
+extern const CFStringRef _kLSOpenOptionBackgroundLaunchKey;
+
+// Declared as in WebKit's LaunchServicesSPI.h.
+extern const CFStringRef _kLSOpenOptionActivateKey;
+extern const CFStringRef _kLSOpenOptionPreferRunningInstanceKey;
+extern const CFStringRef _kLSAuditTokenKey;
+
 extern const CFStringRef _kLSExecutablePathKey;
 extern const CFStringRef _kLSCheckInTimeKey;
 extern const CFStringRef _kLSDisplayNameKey;
@@ -69,6 +80,7 @@ extern const CFStringRef _kLSASNKey;
 
 extern const CFStringRef _kLSApplicationForegroundTypeKey;
 extern const CFStringRef _kLSApplicationBackgroundOnlyTypeKey;
+extern const CFStringRef _kLSApplicationUIElementTypeKey;
 
 extern const CFStringRef _kLSExecutableFormatKey;
 extern const CFStringRef _kLSExecutableFormatMachOKey;
@@ -80,9 +92,23 @@ extern const CFStringRef _kLSExecutableFormatCFMKey;
 CFDictionaryRef _LSApplicationCheckIn(LSSessionID sessionID, CFDictionaryRef applicationInfo);
 
 CFTypeRef _LSGetCurrentApplicationASN(void);
+// Only the application type (_kLSApplicationTypeKey) of the calling process
+// can be changed; other processes and keys return unimpErr. There is no
+// registry of other processes' attributes, so the information calls below
+// report what can be derived from the process itself (PID, executable path,
+// name) for any live process, and the application type for this process.
 OSStatus _LSSetApplicationInformationItem(LSSessionID sessionID, LSASNRef asn, CFStringRef key, CFStringRef value, CFDictionaryRef *info);
 
+// Returns the ASN of the application that currently has focus, or NULL when
+// no such application exists (or has never been tracked).
+LSASNRef _LSCopyFrontApplication(LSSessionID sessionID);
+
+#ifdef __BLOCKS__
 typedef bool (^LSServerConnectionAllowedBlock) ( CFDictionaryRef optionsRef );
+#else
+// (a block pointer, of which code built without Blocks can only pass NULL)
+typedef const void* LSServerConnectionAllowedBlock;
+#endif
 void _LSSetApplicationLaunchServicesServerConnectionStatus(uint64_t flags, LSServerConnectionAllowedBlock block);
 
 CFTypeRef _LSCopyApplicationInformationItem(LSSessionID sessionID, CFTypeRef asn, CFStringRef what);
@@ -92,6 +118,27 @@ CFDictionaryRef _LSCopyApplicationInformation(LSSessionID sessionID, CFTypeRef a
 LSASNRef _LSASNCreateWithPid(CFAllocatorRef allocator, pid_t pid);
 
 OSStatus _LSLaunchApplication(CFURLRef appPath);
+
+// Open URLs with optional arguments and environment for any newly launched application.
+// When requested, the PID identifies the same application as outLaunchedURL, or is zero if no guest app handled the request.
+OSStatus _LSOpenFromURLSpecWithParameters(const LSLaunchURLSpec *spec, CFArrayRef argv,
+    CFDictionaryRef environment, CFURLRef *outLaunchedURL, pid_t *outApplicationPID);
+
+// Shows a file or folder in the host desktop's file manager (the folder containing it with the item selected when
+// reveal is set, otherwise the item opened). No file manager lives in the prefix, so this reaches the host through the
+// desktop portal; kLSApplicationNotFoundErr when it cannot.
+OSStatus _LSOpenFileOnHost(CFURLRef fileURL, Boolean reveal);
+
+Boolean _LSASNExtractHighAndLowParts(LSASNRef asn, UInt32* outHigh, UInt32* outLow);
+// ASNs of all live processes, ordered by PID.
+CFArrayRef _LSCopyApplicationArray(LSSessionID sessionID);
+OSStatus _LSSetWeakBindingURLForType(LSSessionID sessionID, int unknown, CFStringRef contentType, LSRolesMask roles, CFURLRef appURL);
+
+// The URL of the icon file that shows documents of a content type, or NULL when no application declares one
+// (the caller then uses a generic icon). Looks at the icon of the type's own declaration (UTTypeIconFile), then at the
+// icon in CFBundleDocumentTypes of the handler application (the user's choice, else by handler rank). Follows the
+// Create rule. Only the file is located; callers load it as they see fit.
+CFURLRef _LSCopyIconURLForContentType(CFStringRef contentType);
 
 // Assumed
 #define kLSDownloadRiskCategoryKey CFSTR("LSDownloadRiskCategory")

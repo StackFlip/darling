@@ -48,12 +48,28 @@ struct HFSUniStr255
 };
 typedef struct HFSUniStr255 HFSUniStr255;
 
+#if !__LP64__
+#pragma pack(push, 2)
+struct FSSpec {
+	SInt16 vRefNum;
+	SInt32 parID;
+	StrFileName name;
+};
+#pragma pack(pop)
+#else
 struct FSSpec {
 	char hidden[70];
 };
+#endif
 typedef struct FSSpec FSSpec;
 
 typedef struct FSSpec* FSSpecPtr;
+
+// The File Manager structures below use 2-byte packing, as in the public Files.h; programs built
+// against that header index arrays of FSCatalogInfo and read fields at these offsets.
+#pragma pack(push, 2)
+
+typedef struct __FSFileSecurity* FSFileSecurityRef;
 
 struct FSPermissionInfo
 {
@@ -61,7 +77,7 @@ struct FSPermissionInfo
 	uint8_t reserved1;
 	uint8_t userAccess; // mode for the current user
 	uint16_t mode; // mode
-	uint32_t reserved2;
+	FSFileSecurityRef fileSec;
 };
 
 struct FSCatalogInfo
@@ -80,11 +96,7 @@ struct FSCatalogInfo
 	struct UTCDateTime accessDate;
 	struct UTCDateTime backupDate;
 
-	union
-	{
-		uint32_t permissions[4];
-		struct FSPermissionInfo fsPermissionInfo;
-	};
+	struct FSPermissionInfo permissions;
 
 	uint8_t finderInfo[16];
 	uint8_t extFinderInfo[16];
@@ -96,6 +108,12 @@ struct FSCatalogInfo
 	uint32_t textEncodingHint;
 };
 typedef struct FSCatalogInfo FSCatalogInfo;
+
+#if __LP64__
+	typedef int FSIORefNum;
+#else
+	typedef SInt16 FSIORefNum;
+#endif
 
 typedef void* IOCompletionUPP;
 typedef void* QElemPtr;
@@ -112,29 +130,32 @@ struct FSRefParam
 	Ptr ioCmdAddr;
 	IOCompletionUPP ioCompletion;
 	volatile OSErr ioResult;
-	const Str255* ioNamePtr;
+	ConstStringPtr ioNamePtr;
 	short ioVRefNum;
 	SInt16 reserved1;
 	UInt8 reserved2;
 	UInt8 reserved3;
-	const FSRefPtr ref;
+	const FSRef* ref;
 	FSCatalogInfoBitmap whichInfo;
 	struct FSCatalogInfo* catInfo;
 	UniCharCount nameLength;
 	const UniChar* name;
-	long ioDirID;
+	SInt32 ioDirID;
 	FSSpecPtr spec;
 	FSRefPtr parentRef;
 	FSRefPtr newRef;
 	TextEncoding textEncodingHint;
 	struct HFSUniStr255* outName;
 };
+typedef struct FSRefParam FSRefParam;
+typedef FSRefParam* FSRefParamPtr;
 
 struct CatPositionRec
 {
-	long initialize;
+	SInt32 initialize;
 	short priv[6];
 };
+typedef struct CatPositionRec CatPositionRec;
 
 struct FSForkIOParam
 {
@@ -146,10 +167,10 @@ struct FSForkIOParam
 	volatile OSErr ioResult;
 	void * reserved1;
 	SInt16 reserved2;
-	SInt16 forkRefNum;
+	FSIORefNum forkRefNum;
 	UInt8 reserved3;
 	SInt8 permissions;
-	const FSRefPtr ref;
+	const FSRef* ref;
 	Ptr buffer;
 	UInt32 requestCount;
 	UInt32 actualCount;
@@ -162,11 +183,26 @@ struct FSForkIOParam
 	struct CatPositionRec forkIterator;
 	struct HFSUniStr255* outForkName;
 };
+typedef struct FSForkIOParam FSForkIOParam;
+typedef FSForkIOParam* FSForkIOParamPtr;
+
+#pragma pack(pop)
 
 enum
 {
 	kFSPathMakeRefDefaultOptions = 0,
 	kFSPathMakeRefDoNotFollowLeafSymlink = 1
+};
+
+enum
+{
+	kFSNodeLockedMask = 0x0001,
+	kFSNodeResOpenMask = 0x0004,
+	kFSNodeDataOpenMask = 0x0008,
+	kFSNodeIsDirectoryMask = 0x0010,
+	kFSNodeCopyProtectMask = 0x0040,
+	kFSNodeForkOpenMask = 0x0080,
+	kFSNodeInSharedMask = 0x0100
 };
 
 enum
@@ -194,42 +230,22 @@ enum
 	kFSCatInfoSetOwnership = 0x100000
 };
 
-enum
-{
-	kSystemFolderType = 'macs',
-	kDesktopFolderType = 'desk',
-	kSystemDesktopFolderType = 'sdsk',
-	kTrashFolderType = 'trsh',
-	kSystemTrashFolderType = 'strs',
-	kWhereToEmptyTrashFolderType = 'empt',
-	kPrintMonitorDocsFolderType = 'prnt',
-	kStartupFolderType = 'strt',
-	kShutdownFolderType = 'shdf',
-	kAppleMenuFolderType = 'amnu',
-	kControlPanelFolderType = 'ctrl',
-	kSystemControlPanelFolderType = 'sctl',
-	kExtensionFolderType = 'extn',
-	kFontsFolderType = 'font',
-	kPreferencesFolderType = 'pref',
-	kSystemPreferencesFolderType = 'sprf',
-	kTemporaryFolderType = 'temp'
-};
-
 OSStatus FSPathMakeRef(const uint8_t* path, struct FSRef* fsref, Boolean* isDirectory);
 OSStatus FSPathMakeRefWithOptions(const uint8_t* path, long options, struct FSRef* fsref, Boolean* isDirectory);
 OSStatus FSRefMakePath(const struct FSRef* fsref, uint8_t* path, uint32_t maxSize);
 OSStatus FSCompareFSRefs(const struct FSRef* ref1, const struct FSRef* ref2);
 Boolean CFURLGetFSRef(CFURLRef urlref, struct FSRef* fsref); // in CF
 CFURLRef CFURLCreateFromFSRef(CFAllocatorRef alloc, struct FSRef* location); // --> in CF
-OSStatus FSFindFolder(long vRefNum, OSType folderType, Boolean createFolder, struct FSRef* location);
 OSStatus FSDeleteObject(const FSRef* fsref);
 
-OSStatus FSGetCatalogInfo(const FSRefPtr ref, uint32_t infoBits, struct FSCatalogInfo* infoOut, struct HFSUniStr255* nameOut, FSSpecPtr fsspec, FSRefPtr parentDir);
+OSStatus FSGetCatalogInfo(const struct FSRef* ref, uint32_t infoBits, struct FSCatalogInfo* infoOut, struct HFSUniStr255* nameOut, FSSpecPtr fsspec, FSRefPtr parentDir);
+OSErr FSSetCatalogInfo(const struct FSRef* ref, FSCatalogInfoBitmap whichInfo, const struct FSCatalogInfo* catalogInfo);
 
 OSErr PBCreateDirectoryUnicodeSync(struct FSRefParam* paramBlock);
 OSErr PBCreateFileUnicodeSync(struct FSRefParam* paramBlock);
 OSErr PBGetCatalogInfoSync(struct FSRefParam *paramBlock);
 OSErr PBMakeFSRefUnicodeSync(struct FSRefParam *paramBlock);
+OSErr PBMakeFSRefSync(struct FSRefParam *paramBlock);
 OSErr PBOpenForkSync(struct FSForkIOParam *paramBlock);
 OSErr PBReadForkSync(struct FSForkIOParam *paramBlock);
 OSErr PBWriteForkSync(struct FSForkIOParam *paramBlock);
