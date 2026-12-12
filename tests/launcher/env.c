@@ -205,6 +205,51 @@ static void test_unrestricted(void)
 	free(env);
 }
 
+static void test_xsim_restricted(void)
+{
+	char* xsimEnv[] = {
+		"HOME=/home/user",
+		"XSIM_CATALOG_PATH=/var/lib/xsim/prepared/catalog/server.v2.tsv",
+		"XSIM_CATALOG_SHA=deadbeef",
+		"XSIM_ENTITLEMENTS_PATH=/var/lib/xsim/prepared/catalog/entitlements.bin",
+		"XSIM_ENTITLEMENTS_SHA=cafebabe",
+		"XSIM_RO_HASH_INDEX_PATH=/var/lib/xsim/prepared/catalog/ro-hash-index.bin",
+		"XSIM_RO_HASH_INDEX_SHA=01234567",
+		"XSIM_IOKIT_POWER_BRIDGE=/run/xsim/power.sock",
+		"XSIM_FRAME_TRACE=1",
+		"XSIM_DSERVER_CALL_STATS=/var/lib/xsim/session/logs/dserver-call-stats.txt",
+		"DSERVER_WORKER_SPIN=10",
+		"XSIM_UNRELATED=1",
+		"LD_PRELOAD=/home/user/preload.so",
+		"LD_LIBRARY_PATH=/home/user/lib",
+		NULL
+	};
+	char** env = launcherServerEnvironment(xsimEnv, true);
+
+	CHECK(env != NULL);
+	if (!env)
+		return;
+
+	CHECK(indexOf(env, LAUNCHER_SERVER_PATH) == 0);
+	CHECK(indexOf(env, "HOME=/home/user") == 1);
+	CHECK(indexOf(env, "XSIM_CATALOG_PATH=/var/lib/xsim/prepared/catalog/server.v2.tsv") == 2);
+	CHECK(indexOf(env, "XSIM_CATALOG_SHA=deadbeef") == 3);
+	CHECK(indexOf(env, "XSIM_ENTITLEMENTS_PATH=/var/lib/xsim/prepared/catalog/entitlements.bin") == 4);
+	CHECK(indexOf(env, "XSIM_ENTITLEMENTS_SHA=cafebabe") == 5);
+	CHECK(indexOf(env, "XSIM_RO_HASH_INDEX_PATH=/var/lib/xsim/prepared/catalog/ro-hash-index.bin") == 6);
+	CHECK(indexOf(env, "XSIM_RO_HASH_INDEX_SHA=01234567") == 7);
+	CHECK(indexOf(env, "XSIM_IOKIT_POWER_BRIDGE=/run/xsim/power.sock") == 8);
+	CHECK(indexOf(env, "XSIM_FRAME_TRACE=1") == 9);
+	CHECK(indexOf(env, "XSIM_DSERVER_CALL_STATS=/var/lib/xsim/session/logs/dserver-call-stats.txt") == 10);
+	CHECK(indexOf(env, "DSERVER_WORKER_SPIN=10") == 11);
+	CHECK(countOf(env) == 12);
+	CHECK(!hasName(env, "XSIM_UNRELATED"));
+	CHECK(!hasName(env, "LD_PRELOAD"));
+	CHECK(!hasName(env, "LD_LIBRARY_PATH"));
+
+	free(env);
+}
+
 int main(void)
 {
 	test_entry_names();
@@ -212,6 +257,7 @@ int main(void)
 	test_restricted_empty();
 	test_guest();
 	test_unrestricted();
+	test_xsim_restricted();
 
 	if (g_failures)
 	{

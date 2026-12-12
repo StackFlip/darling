@@ -71,6 +71,18 @@ static const char* const serverEnvAllowlist[] = {
 	// Kerberos configuration selected by the launcher (or by the user) as a
 	// guest path; the file itself is read later with the user's ids.
 	"KRB5_CONFIG",
+	// StackFlip XSim server configuration read only by darlingserver at startup
+	// inside the OCI simulator container (verified by SHA-256 / socket path).
+	"XSIM_CATALOG_PATH",
+	"XSIM_CATALOG_SHA",
+	"XSIM_ENTITLEMENTS_PATH",
+	"XSIM_ENTITLEMENTS_SHA",
+	"XSIM_RO_HASH_INDEX_PATH",
+	"XSIM_RO_HASH_INDEX_SHA",
+	"XSIM_IOKIT_POWER_BRIDGE",
+	"XSIM_FRAME_TRACE",
+	"XSIM_DSERVER_CALL_STATS",
+	"DSERVER_WORKER_SPIN",
 };
 
 bool launcherEnvEntryIs(const char* entry, const char* name)
