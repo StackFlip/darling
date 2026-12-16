@@ -11,6 +11,7 @@
 #include <darlingserver/rpc-supplement.h>
 
 #include <rtsig.h>
+#include "../async_signals.h"
 
 #define dserver_rpc_hooks_msghdr_t struct msghdr
 #define dserver_rpc_hooks_iovec_t struct iovec
@@ -84,7 +85,7 @@ extern int __dserver_main_thread_socket_fd;
 
 static void dserver_rpc_hooks_atomic_begin(dserver_rpc_hooks_atomic_save_t* atomic_save) {
 	sigset_t set;
-	sigfillset(&set);
+	mldr_fill_async_signals(&set);
 	sigdelset(&set, LINUX_SIGRTMIN);
 	sigdelset(&set, LINUX_SIGRTMIN + 1);
 	pthread_sigmask(SIG_BLOCK, &set, atomic_save);

@@ -224,6 +224,10 @@ target_link_libraries(mldr_dlopen_host_test PRIVATE ${CMAKE_DL_LIBS})
 add_dependencies(mldr_dlopen_host_test mldr_darling-dlopen-probe mldr_other-dlopen-probe)
 add_test(NAME mldr_dlopen_host COMMAND mldr_dlopen_host_test)
 
+add_executable(mldr_async_signals_test ${CMAKE_SOURCE_DIR}/tests/mldr/async_signals.c)
+target_include_directories(mldr_async_signals_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME mldr_async_signals COMMAND mldr_async_signals_test)
+
 add_executable(mldr_thread_stack_test ${CMAKE_SOURCE_DIR}/tests/mldr/thread_stack.c elfcalls/thread_stack.c)
 target_include_directories(mldr_thread_stack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/elfcalls)
 if (DARLING_EMU_GUESTS)

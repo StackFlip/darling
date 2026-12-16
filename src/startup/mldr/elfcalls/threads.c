@@ -35,6 +35,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <errno.h>
 #include <limits.h>
 
+#include "../async_signals.h"
 #include "dthreads.h"
 #include "../loader.h"
 #if DARLING_EMU
@@ -214,8 +215,8 @@ static void* darling_thread_create(unsigned long stack_size, unsigned long pth_o
 
 	// A signal sent to the process can be delivered to any thread that does not
 	// block it, but a thread can only handle signals once it has checked in with
-	// darlingserver. Start the thread with all signals blocked, so that until then
-	// they go to other threads (or stay pending); it takes our mask afterwards.
+	// darlingserver. Block asynchronous signals until then so
+	// they go to live threads or stay pending until we restore the guest mask.
 #if DARLING_EMU_COMPAT32
 	// called from guest code: its mask is the thread's, less the signals that wait to be delivered in guest code
 	uint64_t guest_mask;
@@ -225,9 +226,9 @@ static void* darling_thread_create(unsigned long stack_size, unsigned long pth_o
 	if (arm64)
 		args.arm64_signal_mask = emu_arm64_get_guest_signal_mask();
 #endif
-	sigset_t all;
-	sigfillset(&all);
-	pthread_sigmask(SIG_SETMASK, &all, &args.sigmask);
+	sigset_t async_signals;
+	mldr_fill_async_signals(&async_signals);
+	pthread_sigmask(SIG_SETMASK, &async_signals, &args.sigmask);
 	const sigset_t own_mask = args.sigmask;
 #if DARLING_EMU_COMPAT32
 	if (have_guest_mask) {
@@ -507,9 +508,9 @@ int __darling_thread_terminate(void* stackaddr,
 	int checkout_result = 0;
 	/* This thread is retiring. It must not perform signal-handler RPC after
 	 * returning its socket descriptor to the process allocator. */
-	sigset_t all_signals;
-	sigfillset(&all_signals);
-	if (pthread_sigmask(SIG_BLOCK, &all_signals, NULL) != 0) abort();
+	sigset_t async_signals;
+	mldr_fill_async_signals(&async_signals);
+	if (pthread_sigmask(SIG_SETMASK, &async_signals, NULL) != 0) abort();
 
 	if (t_server_socket != -1) {
 		checkout_result = dserver_rpc_explicit_checkout(t_server_socket, -1, false);
@@ -544,7 +545,7 @@ int __darling_thread_terminate(void* stackaddr,
 		/* Keep the retired main thread blocked; process-directed signals
 		 * belong to the remaining live threads with their own RPC sockets. */
 		while (1)
-			sigsuspend(&all_signals);
+			sigsuspend(&async_signals);
 	}
 
 	t_freeaddr = stackaddr;
