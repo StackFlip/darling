@@ -65,6 +65,9 @@ struct SignalBackup {
   uint32_t ia32_gregs[8];
   uint32_t ia32_eflags;
   uint16_t ia32_segs[4]; // ds, es, fs, gs
+  // The same for a 64-bit guest: its GPRs in FEX's order, and RFLAGS.
+  uint64_t x64_gregs[16];
+  uint32_t x64_eflags;
 };
 uint64_t g_backup_cookie = 0;
 size_t g_host_page_size = 0;
@@ -190,6 +193,34 @@ void snapshot_ia32_regs(const FEXCore::Core::CPUState& state, uint32_t eflags, S
   out.ia32_segs[3] = state.gs_idx;
 }
 
+// The ucontext's index of every 64-bit GPR, in the order of FEX's CPUState::gregs.
+constexpr int kX64Gregs[16] = {
+  X64::FEX_REG_RAX, X64::FEX_REG_RCX, X64::FEX_REG_RDX, X64::FEX_REG_RBX, X64::FEX_REG_RSP, X64::FEX_REG_RBP,
+  X64::FEX_REG_RSI, X64::FEX_REG_RDI, X64::FEX_REG_R8,  X64::FEX_REG_R9,  X64::FEX_REG_R10, X64::FEX_REG_R11,
+  X64::FEX_REG_R12, X64::FEX_REG_R13, X64::FEX_REG_R14, X64::FEX_REG_R15,
+};
+static_assert(FEXCore::X86State::REG_RAX == 0 && FEXCore::X86State::REG_RCX == 1 && FEXCore::X86State::REG_RDX == 2 &&
+              FEXCore::X86State::REG_RBX == 3 && FEXCore::X86State::REG_RSP == 4 && FEXCore::X86State::REG_RBP == 5 &&
+              FEXCore::X86State::REG_RSI == 6 && FEXCore::X86State::REG_RDI == 7 && FEXCore::X86State::REG_R8 == 8 &&
+              FEXCore::X86State::REG_R15 == 15);
+
+// Whether the handler changed a general register, RIP or RFLAGS in its ucontext. Darwin's thread_set_state() of a
+// suspended thread ends as such a change, and it need not touch RIP. The interrupted host context is only put
+// back as it was when nothing changed. FP state on its own is not compared.
+bool x64_context_modified(const SignalBackup& saved, const X64::ucontext_t& uc) {
+  const auto* g = uc.uc_mcontext.gregs;
+  if (saved.host.OriginalRIP != static_cast<uint64_t>(g[X64::FEX_REG_RIP]) ||
+      saved.x64_eflags != static_cast<uint32_t>(g[X64::FEX_REG_EFL])) {
+    return true;
+  }
+  for (size_t i = 0; i < 16; ++i) {
+    if (saved.x64_gregs[i] != static_cast<uint64_t>(g[kX64Gregs[i]])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // rt_sigreturn of a handler that interrupted emulated code: the trap at the dispatcher's return address
 // brings the thread here, in a host handler; put the interrupted host context back.
 bool restore_interrupted_frame(FEXCore::Core::InternalThreadState* thread, HostThreadSignals* hs, void* ucontext, uint64_t* guest_mask) {
@@ -260,7 +291,7 @@ bool restore_interrupted_frame(FEXCore::Core::InternalThreadState* thread, HostT
   // The handler may have moved the thread elsewhere (or modified registers, or the signal came from a fault
   // that does not resume): continue from the frame's registers at the top of the dispatcher.
   if (g_is_64bit) {
-    if (backup->host.OriginalRIP != uc64.uc_mcontext.gregs[X64::FEX_REG_RIP] || backup->host.FaultToTopAndGeneratedException) {
+    if (x64_context_modified(*backup, uc64) || backup->host.FaultToTopAndGeneratedException) {
       resume_in_dispatcher(frame, ucontext);
       restore_x64_registers(g_ctx, thread, &uc64, g_supports_avx);
     }
@@ -562,6 +593,9 @@ extern "C" int darling_emu_signal_deliver(int sig, const void* raw_info, void* u
   backup.host.OriginalRIP = g_is_64bit ? frame->State.rip : static_cast<uint32_t>(frame->State.rip);
   if (!g_is_64bit) {
     snapshot_ia32_regs(frame->State, eflags, backup);
+  } else {
+    memcpy(backup.x64_gregs, frame->State.gregs, sizeof(backup.x64_gregs));
+    backup.x64_eflags = eflags;
   }
   const uint64_t planned_sp = g_is_64bit ? x64_frame_layout(guest_sp, g_supports_avx, sizeof(backup)).entry_sp
                                          : ia32_frame_layout(guest_sp, g_supports_avx, sizeof(backup)).entry_sp;
