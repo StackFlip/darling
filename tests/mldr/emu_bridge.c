@@ -5,8 +5,10 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -16,10 +18,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
+#include <sys/sem.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/timerfd.h>
+#include <sys/timex.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include "emu/emu_bridge.h"
@@ -2880,6 +2890,213 @@ static void test_syscall_translations(void)
 		"x86_64 clone3(435) returns -ENOSYS and updates rax");
 }
 
+// One guest syscall with up to six arguments through the x86_64 dispatcher.
+static long x86_call(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
+{
+	struct emu_x86_64_state st;
+	memset(&st, 0, sizeof(st));
+	st.rax = nr;
+	st.rdi = a1;
+	st.rsi = a2;
+	st.rdx = a3;
+	st.r10 = a4;
+	st.r8 = a5;
+	st.r9 = a6;
+	long ret = emu_linux_syscall_dispatch(&st);
+	return st.rax == (uint64_t)ret ? ret : LONG_MIN;
+}
+
+#define GUEST_PTR(p) ((uint64_t)(uintptr_t)(p))
+
+// The descriptors libsystem_kernel, libkqueue and libdispatch wait on
+static void test_event_descriptor_syscalls(void)
+{
+	long fd = x86_call(283, CLOCK_MONOTONIC, 02004000, 0, 0, 0, 0); // TFD_CLOEXEC | TFD_NONBLOCK
+	check(fd >= 0, "x86_64 timerfd_create(283)");
+	struct itimerspec in = { .it_value = { .tv_sec = 100 } }, out;
+	memset(&out, 0, sizeof(out));
+	check(x86_call(286, (uint64_t)fd, 0, GUEST_PTR(&in), 0, 0, 0) == 0 &&
+		x86_call(287, (uint64_t)fd, GUEST_PTR(&out), 0, 0, 0, 0) == 0 && out.it_value.tv_sec >= 98 &&
+		out.it_value.tv_sec <= 100, "x86_64 timerfd_settime(286) and timerfd_gettime(287)");
+	uint64_t count = 0;
+	check(x86_call(0, (uint64_t)fd, GUEST_PTR(&count), sizeof(count), 0, 0, 0) == -EAGAIN,
+		"the flags of timerfd_create reach the kernel");
+	close((int)fd);
+
+	fd = x86_call(284, 7, 0xffff, 0, 0, 0, 0); // eventfd has no flags argument: rsi holds garbage
+	check(fd >= 0 && read((int)fd, &count, sizeof(count)) == sizeof(count) && count == 7,
+		"x86_64 eventfd(284) takes no flags");
+	close((int)fd);
+
+	uint64_t mask = 1ULL << (SIGUSR2 - 1);
+	fd = x86_call(289, (uint64_t)-1, GUEST_PTR(&mask), 8, 02004000, 0, 0);
+	check(fd >= 0 && (fcntl((int)fd, F_GETFL) & O_NONBLOCK), "x86_64 signalfd4(289)");
+	close((int)fd);
+	fd = x86_call(282, (uint64_t)-1, GUEST_PTR(&mask), 8, 0xffff, 0, 0);
+	check(fd >= 0 && !(fcntl((int)fd, F_GETFL) & O_NONBLOCK), "x86_64 signalfd(282) takes no flags");
+	close((int)fd);
+
+	fd = x86_call(253, 0xffff, 0, 0, 0, 0, 0);
+	check(fd >= 0, "x86_64 inotify_init(253) takes no flags");
+	close((int)fd);
+	fd = x86_call(294, 04000, 0, 0, 0, 0, 0);
+	long wd = x86_call(254, (uint64_t)fd, GUEST_PTR("/"), 0x100, 0, 0, 0); // IN_CREATE
+	check(fd >= 0 && wd >= 0 && x86_call(255, (uint64_t)fd, (uint64_t)wd, 0, 0, 0, 0) == 0,
+		"x86_64 inotify_init1(294), inotify_add_watch(254) and inotify_rm_watch(255)");
+	close((int)fd);
+}
+
+// How Darling's processes read and write each other's memory, and what xsim's VM sharing uses
+static void test_memory_syscalls(void)
+{
+	char from[16] = "remote bytes", to[16] = { 0 };
+	struct iovec local = { to, sizeof(to) }, remote = { from, sizeof(from) };
+	check(x86_call(310, (uint64_t)getpid(), GUEST_PTR(&local), 1, GUEST_PTR(&remote), 1, 0) == sizeof(to) &&
+		memcmp(from, to, sizeof(to)) == 0, "x86_64 process_vm_readv(310)");
+	memset(from, 0, sizeof(from));
+	check(x86_call(311, (uint64_t)getpid(), GUEST_PTR(&local), 1, GUEST_PTR(&remote), 1, 0) == sizeof(to) &&
+		memcmp(from, to, sizeof(to)) == 0, "x86_64 process_vm_writev(311)");
+
+	uint32_t word = 1;
+	struct { uint64_t val, uaddr; uint32_t flags, reserved; } waiter = { 2, GUEST_PTR(&word), 2, 0 };
+	check(x86_call(449, GUEST_PTR(&waiter), 1, 0, 0, 0, 0) == -EAGAIN, "x86_64 futex_waitv(449)");
+
+	long fd = x86_call(323, 02000001, 0, 0, 0, 0, 0); // O_CLOEXEC | UFFD_USER_MODE_ONLY
+	check(fd >= 0 || fd == -EPERM, "x86_64 userfaultfd(323)");
+	if (fd >= 0)
+		close((int)fd);
+	check(x86_call(325, 0, 0, 2, 0, 0, 0) == -EINVAL, "x86_64 mlock2(325) checks its flags");
+	check(x86_call(462, 1, 4096, 0, 0, 0, 0) == -EINVAL, "x86_64 mseal(462) checks its address");
+}
+
+static void test_file_syscalls(void)
+{
+	char dir[] = "/tmp/emu_bridge.XXXXXX", path[64], link_path[64];
+	if (!mkdtemp(dir)) {
+		check(0, "create a scratch directory");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/file", dir);
+	snprintf(link_path, sizeof(link_path), "%s/link", dir);
+	int fd = open(path, O_RDWR | O_CREAT, 0600);
+	check(fd >= 0 && symlink("file", link_path) == 0, "create a scratch file and link");
+	check(x86_call(285, (uint64_t)fd, 0, 0, 4096, 0, 0) == 0, "x86_64 fallocate(285)");
+	check(x86_call(221, (uint64_t)fd, 0, 0, 4, 0, 0) == 0, "x86_64 fadvise64(221)"); // POSIX_FADV_DONTNEED
+	close(fd);
+	check(x86_call(439, (uint64_t)AT_FDCWD, GUEST_PTR(path), W_OK, AT_SYMLINK_NOFOLLOW, 0, 0) == 0 &&
+		x86_call(439, (uint64_t)AT_FDCWD, GUEST_PTR("/nonexistent/x"), F_OK, 0, 0, 0) == -ENOENT,
+		"x86_64 faccessat2(439)");
+
+	// struct open_how holds the guest's open flags, four of which have other values on arm64
+	struct { uint64_t flags, mode, resolve; } how = { 0400000, 0, 0 }; // the guest's O_NOFOLLOW
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(link_path), GUEST_PTR(&how), sizeof(how), 0, 0) == -ELOOP,
+		"x86_64 openat2(437) converts O_NOFOLLOW");
+	how.flags = 0200000; // the guest's O_DIRECTORY
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(path), GUEST_PTR(&how), sizeof(how), 0, 0) == -ENOTDIR,
+		"x86_64 openat2(437) converts O_DIRECTORY");
+	long opened = x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), GUEST_PTR(&how), sizeof(how), 0, 0);
+	check(opened >= 0 && how.flags == 0200000, "x86_64 openat2(437) opens a directory and leaves the guest's struct alone");
+	close((int)opened);
+	how.flags = 1ULL << 40;
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), GUEST_PTR(&how), sizeof(how), 0, 0) == -EINVAL,
+		"x86_64 openat2(437) keeps unknown flags, which the kernel refuses");
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), GUEST_PTR(&how), sizeof(how) - 1, 0, 0) == -EINVAL,
+		"x86_64 openat2(437) refuses a short struct");
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), 1, sizeof(how), 0, 0) == -EFAULT,
+		"x86_64 openat2(437) reports an unreadable struct");
+	struct { uint64_t flags, mode, resolve, more; } longer = { 0200000, 0, 0, 0 };
+	opened = x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), GUEST_PTR(&longer), sizeof(longer), 0, 0);
+	check(opened >= 0, "x86_64 openat2(437) accepts a longer struct of zeros");
+	close((int)opened);
+	longer.more = 1;
+	check(x86_call(437, (uint64_t)AT_FDCWD, GUEST_PTR(dir), GUEST_PTR(&longer), sizeof(longer), 0, 0) == -E2BIG,
+		"x86_64 openat2(437) refuses a longer struct with data it does not know");
+
+	int fds[2] = { -1, -1 };
+	check(x86_call(293, GUEST_PTR(fds), 0040000, 0, 0, 0, 0) == 0 && (fcntl(fds[1], F_GETFL) & O_DIRECT),
+		"x86_64 pipe2(293) converts O_DIRECT");
+	close(fds[0]);
+	close(fds[1]);
+	unlink(link_path);
+	unlink(path);
+	rmdir(dir);
+}
+
+static void test_process_syscalls(void)
+{
+	struct utsname name;
+	memset(&name, 0, sizeof(name));
+	check(x86_call(63, GUEST_PTR(&name), 0, 0, 0, 0, 0) == 0 && strcmp(name.sysname, "Linux") == 0 &&
+		strcmp(name.machine, "x86_64") == 0, "x86_64 uname(63) names the guest's machine");
+	check(x86_call(63, 1, 0, 0, 0, 0, 0) == -EFAULT, "x86_64 uname(63) reports an unwritable struct");
+	check(x86_call(111, 0xffff, 0, 0, 0, 0, 0) == getpgrp(), "x86_64 getpgrp(111) takes no argument");
+	check(x86_call(135, 0xffffffff, 0, 0, 0, 0, 0) == personality(0xffffffff), "x86_64 personality(135)");
+	unsigned cpu = ~0u;
+	check(x86_call(309, GUEST_PTR(&cpu), 0, 0, 0, 0, 0) == 0 && cpu < 4096, "x86_64 getcpu(309)");
+	struct sched_param param = { .sched_priority = -1 };
+	check(x86_call(145, 0, 0, 0, 0, 0, 0) == SCHED_OTHER &&
+		x86_call(143, 0, GUEST_PTR(&param), 0, 0, 0, 0) == 0 && param.sched_priority == 0 &&
+		x86_call(144, 0, SCHED_OTHER, GUEST_PTR(&param), 0, 0, 0) == 0,
+		"x86_64 sched_getscheduler(145), sched_getparam(143) and sched_setscheduler(144)");
+	check(x86_call(166, GUEST_PTR("/nonexistent/x"), 0, 0, 0, 0, 0) < 0 &&
+		x86_call(166, GUEST_PTR("/nonexistent/x"), 0, 0, 0, 0, 0) != -ENOSYS, "x86_64 umount2(166)");
+	check(x86_call(161, GUEST_PTR("/nonexistent/x"), 0, 0, 0, 0, 0) == -ENOENT, "x86_64 chroot(161)");
+	struct timex tx;
+	memset(&tx, 0, sizeof(tx));
+	check(x86_call(159, GUEST_PTR(&tx), 0, 0, 0, 0, 0) >= 0 && tx.tick > 0, "x86_64 adjtimex(159)");
+
+	// ptrace would show the host's registers and code, not the guest's
+	check(x86_call(101, 0, 0, 0, 0, 0, 0) == -ENOSYS, "x86_64 ptrace(101) is refused");
+	check(x86_call(334, 0, 0, 0, 0, 0, 0) == -ENOSYS, "x86_64 rseq(334) is refused: the host libc owns it");
+	// their requests hold open flags and epoll events in the guest's layout, which nothing converts
+	check(x86_call(425, 1, 0, 0, 0, 0, 0) == -ENOSYS && x86_call(441, 0, 0, 0, 0, 0, 0) == -ENOSYS,
+		"x86_64 io_uring_setup(425) and epoll_pwait2(441) are refused");
+	check(x86_call(512, 0, 0, 0, 0, 0, 0) == -ENOSYS && x86_call(1ULL << 32 | 39, 0, 0, 0, 0, 0, 0) == -ENOSYS,
+		"unknown x86_64 syscalls give -ENOSYS");
+}
+
+// fork: the backend's locks are held around it, and the child runs on
+static void test_fork_syscall(void)
+{
+	g_fork_seq[0] = '\0';
+	emu_elfcalls_set_fork_hooks(test_fork_lock_hook, test_fork_unlock_hook);
+	fflush(stdout);
+	long pid = x86_call(57, 0, 0, 0, 0, 0, 0);
+	if (pid == 0)
+		syscall(SYS_exit_group, strcmp(g_fork_seq, "lock;unlock(child);") == 0 ? 23 : 1);
+	int status = 0;
+	check(pid > 0 && waitpid((pid_t)pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 23,
+		"x86_64 fork(57) runs a child with the backend's locks released");
+	check(strcmp(g_fork_seq, "lock;unlock(parent);") == 0, "x86_64 fork(57) releases the parent's locks");
+	emu_elfcalls_set_fork_hooks(NULL, NULL);
+}
+
+static void test_semctl_syscall(void)
+{
+	long id = x86_call(64, IPC_PRIVATE, 2, IPC_CREAT | 0600, 0, 0, 0);
+	if (id == -ENOSYS) { // a kernel without System V IPC
+		check(syscall(SYS_semget, IPC_PRIVATE, 1, 0600) == -1 && errno == ENOSYS, "x86_64 semget(64)");
+		return;
+	}
+	struct sembuf up = { .sem_num = 1, .sem_op = 3 };
+	check(id >= 0 && x86_call(65, (uint64_t)id, GUEST_PTR(&up), 1, 0, 0, 0) == 0 &&
+		x86_call(66, (uint64_t)id, 1, 12, 0, 0, 0) == 3, "x86_64 semget(64), semop(65) and semctl(66) GETVAL");
+	// x86_64's semid64_ds has a padding word after each time, which arm64's lacks: sem_nsems is at 80
+	uint64_t ds[13];
+	memset(ds, 0xff, sizeof(ds));
+	check(x86_call(66, (uint64_t)id, 0, 2, GUEST_PTR(ds), 0, 0) == 0 && ds[10] == 2 && ds[6] != 0 && ds[8] != 0,
+		"x86_64 semctl(66) IPC_STAT fills the guest's semid64_ds");
+	uint32_t mode = 0640;
+	memcpy((char*)ds + 20, &mode, sizeof(mode));
+	memset(ds + 6, 0xff, 7 * sizeof(ds[0]));
+	struct semid_ds host;
+	union { int val; struct semid_ds* buf; } arg = { .buf = &host };
+	check(x86_call(66, (uint64_t)id, 0, 1, GUEST_PTR(ds), 0, 0) == 0 && semctl((int)id, 0, IPC_STAT, arg) == 0 &&
+		(host.sem_perm.mode & 0777) == 0640, "x86_64 semctl(66) IPC_SET reads the guest's semid64_ds");
+	check(x86_call(66, (uint64_t)id, 0, 2, 1, 0, 0) == -EFAULT, "x86_64 semctl(66) reports an unwritable struct");
+	check(x86_call(66, (uint64_t)id, 0, 0, 0, 0, 0) == 0, "x86_64 semctl(66) IPC_RMID");
+}
+
 // Fake guest stacks for emu_left_callback: one mapping per 16 MB.
 static bool fake_same_stack(uint64_t a, uint64_t b)
 {
@@ -3430,6 +3647,12 @@ int main(void)
 	test_pa_callback_args();
 	test_pa_api_callbacks();
 	test_syscall_translations();
+	test_event_descriptor_syscalls();
+	test_memory_syscalls();
+	test_file_syscalls();
+	test_process_syscalls();
+	test_fork_syscall();
+	test_semctl_syscall();
 	test_callret_fault();
 	test_signal_frame_checks();
 	test_safe_memory_access();
