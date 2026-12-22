@@ -37,6 +37,11 @@ cmake -S "$src/External/fmt" -B "$build/fmt" -G Ninja -DCMAKE_BUILD_TYPE=Release
 	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "-DCMAKE_INSTALL_PREFIX=$fmt_prefix"
 cmake --build "$build/fmt" -j "$jobs"
 cmake --install "$build/fmt" > /dev/null
+# and as a static one for mldr, which links the backend in; not installed, as FEX would find it instead of the shared one
+cmake -S "$src/External/fmt" -B "$build/fmt-static" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+	-DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DFMT_TEST=OFF -DFMT_DOC=OFF -DFMT_INSTALL=OFF \
+	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx"
+cmake --build "$build/fmt-static" -j "$jobs"
 
 cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \

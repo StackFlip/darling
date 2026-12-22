@@ -36,6 +36,20 @@ run() { # NAME EXPECTED_STATUS COMMAND...
 run i386 0 "$work/bin/emu_i386_run" "$work/bin/emu_i386_guest" one two
 grep -q "mmap2 fixed at 0xffff0000 -> 0xffff0000" "$work/i386.log" || { echo "FAIL: i386 did not map 0xffff0000"; failed=1; }
 run x86_64 5 "$work/bin/emu_x86_64_run" "$work/bin/emu_x86_64_guest" a b
+if [ -x "$work/bin/emu_x86_64_run_static" ]; then
+	# mldr's own way to link the backend
+	unset DARLING_EMU_BACKEND
+	run x86_64_static 5 "$work/bin/emu_x86_64_run_static" "$work/bin/emu_x86_64_guest" a b
+	DARLING_EMU_BACKEND=$shim "$work/bin/emu_x86_64_run_static" "$work/bin/emu_x86_64_guest" > "$work/override.log" 2>&1
+	if [ $? = 1 ] && grep -q "has its backend linked in" "$work/override.log"; then
+		echo "PASS: a linked backend refuses DARLING_EMU_BACKEND"
+	else
+		cat "$work/override.log"
+		echo "FAIL: a linked backend and DARLING_EMU_BACKEND"
+		failed=1
+	fi
+	export DARLING_EMU_BACKEND=$shim
+fi
 run i386_macho 0 "$work/bin/emu_i386_macho_run" "$work/bin/emu_i386_macho_guest" one two
 grep -q "PASS: the commpage signature" "$work/i386_macho.log" || { echo "FAIL: the i386 Mach-O guest did not see the commpage"; failed=1; }
 exit $failed

@@ -725,6 +725,32 @@ if (WITH_FEXCORE)
 		-Wl,--end-group
 		${FEXCORE_FMT_LIBRARY} ${FEXCORE_XXHASH_LIBRARY} -lpthread -ldl -lm -lrt)
 
+	# mldr is a static executable, which cannot load a C++ library (emu/emu_engine.cpp): it links the backend in. The
+	# library above is for the tests, whose harnesses are not static. fmt has to be the version FEX's headers are of here
+	# too (tests/mldr/build-fex-for-shim.sh builds both).
+	find_library(FEXCORE_FMT_STATIC_LIBRARY libfmt.a)
+	find_library(FEXCORE_XXHASH_STATIC_LIBRARY libxxhash.a)
+	if (NOT FEXCORE_FMT_STATIC_LIBRARY OR NOT FEXCORE_XXHASH_STATIC_LIBRARY)
+		message(FATAL_ERROR "WITH_FEXCORE links the backend into mldr and needs static fmt and xxhash libraries: pass "
+			"-DFEXCORE_FMT_STATIC_LIBRARY=<path>/libfmt.a and -DFEXCORE_XXHASH_STATIC_LIBRARY=<path>/libxxhash.a")
+	endif()
+	get_target_property(fexcore_sources darling-fexcore SOURCES)
+	get_target_property(fexcore_includes darling-fexcore INCLUDE_DIRECTORIES)
+	get_target_property(fexcore_options darling-fexcore COMPILE_OPTIONS)
+	add_library(darling-fexcore-linked STATIC ${fexcore_sources})
+	target_include_directories(darling-fexcore-linked PRIVATE ${fexcore_includes})
+	target_compile_options(darling-fexcore-linked PRIVATE ${fexcore_options})
+	target_compile_definitions(mldr PRIVATE DARLING_EMU_LINKED_BACKEND=1)
+	target_link_libraries(mldr PRIVATE
+		-Wl,--start-group
+		darling-fexcore-linked
+		${FEXCORE_BUILD_DIR}/FEXCore/Source/libFEXCore.a
+		${FEXCORE_BUILD_DIR}/FEXCore/Source/libFEXCore_Base.a
+		${FEXCORE_BUILD_DIR}/External/cephes/libcephes_128bit.a
+		${FEXCORE_BUILD_DIR}/External/SoftFloat-3e/libsoftfloat_3e.a
+		${FEXCORE_FMT_STATIC_LIBRARY} ${FEXCORE_XXHASH_STATIC_LIBRARY}
+		-Wl,--end-group)
+
 	add_executable(mldr_fex_sigframe_layout_test ${CMAKE_SOURCE_DIR}/tests/mldr/fex_sigframe_layout.cpp)
 	target_include_directories(mldr_fex_sigframe_layout_test PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR} ${FEXCORE_SOURCE_DIR}/Source ${FEXCORE_SOURCE_DIR}/FEXCore/include)

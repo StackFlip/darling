@@ -24,6 +24,38 @@ typedef int (*emu_backend_run_thread_fn)(
 #define DARLING_EMU_BACKEND_LIB "libdarling-fexcore.so"
 #endif
 
+#ifdef DARLING_EMU_LINKED_BACKEND
+// mldr is a static executable, and a C++ library cannot be loaded into one: it brings its own C library, whose thread-local
+// storage was never set up, and crashes in the first function that uses any. The backend is linked in instead, and its
+// functions are still looked up by name. emu_bridge.h declares all but these.
+int darling_emu_run_thread(struct emu_x86_64_state* state, emu_syscall_cb_t syscall_cb);
+int darling_emu_run_callback(struct emu_x86_64_state* state, emu_syscall_cb_t syscall_cb);
+int darling_emu_run_thread32(struct emu_i386_state* state, emu_syscall32_cb_t syscall_cb);
+#define EMU_LINKED_BACKEND_FUNCTIONS(X) \
+	X(darling_emu_abi_version) X(darling_emu_run_thread) X(darling_emu_run_callback) X(darling_emu_run_thread32) \
+	X(darling_emu_run_callback32) X(darling_emu_lock_before_fork) X(darling_emu_unlock_after_fork) \
+	X(darling_emu_signal_preempt) X(darling_emu_signal_deliver) X(darling_emu_signal_return) \
+	X(darling_emu_invalidate_code_range) X(darling_emu_set_low_mem_hooks)
+
+static void* linked_backend_symbol(const char* wanted)
+{
+#define X(name) if (strcmp(wanted, #name) == 0) return reinterpret_cast<void*>(name);
+	EMU_LINKED_BACKEND_FUNCTIONS(X)
+#undef X
+	return nullptr;
+}
+#endif
+
+static void* backend_symbol(void* handle, const char* name)
+{
+#ifdef DARLING_EMU_LINKED_BACKEND
+	(void)handle;
+	return linked_backend_symbol(name);
+#else
+	return dlsym(handle, name);
+#endif
+}
+
 #define EMU_BACKEND_MAX_CANDIDATES 5
 #define EMU_BACKEND_PATH_MAX 4096
 
@@ -150,7 +182,43 @@ struct candidate_result {
 	char reason[256];
 };
 
-static void init_backend_runtime(void)
+// The functions of a loaded backend; false when one is missing
+static bool use_backend(void* handle, const char* path)
+{
+	void* sym = backend_symbol(handle, "darling_emu_run_thread");
+	void* callback_sym = backend_symbol(handle, "darling_emu_run_callback");
+	void* lock_sym = backend_symbol(handle, "darling_emu_lock_before_fork");
+	void* unlock_sym = backend_symbol(handle, "darling_emu_unlock_after_fork");
+	void* preempt_sym = backend_symbol(handle, "darling_emu_signal_preempt");
+	void* deliver_sym = backend_symbol(handle, "darling_emu_signal_deliver");
+	void* return_sym = backend_symbol(handle, "darling_emu_signal_return");
+	void* inv_sym = backend_symbol(handle, "darling_emu_invalidate_code_range");
+	void* low_mem_sym = backend_symbol(handle, "darling_emu_set_low_mem_hooks");
+	if (!sym || !callback_sym || !lock_sym || !unlock_sym || !preempt_sym || !deliver_sym || !return_sym || !inv_sym || !low_mem_sym) {
+		return false;
+	}
+	if (!emu_backend_abi_matches(reinterpret_cast<emu_abi_version_fn_t>(backend_symbol(handle, "darling_emu_abi_version")))) {
+		fprintf(stderr, "[mldr/emu] fatal: %s: backend and mldr are from different builds (mldr needs bridge ABI %u)\n",
+			path, EMU_BACKEND_ABI_VERSION);
+		abort();
+	}
+	g_backend_handle = handle;
+	g_run_thread_fn = reinterpret_cast<emu_backend_run_thread_fn>(sym);
+	g_run_callback_fn = reinterpret_cast<emu_backend_run_thread_fn>(callback_sym);
+	emu_elfcalls_set_fork_hooks(
+		reinterpret_cast<emu_fork_lock_fn_t>(lock_sym),
+		reinterpret_cast<emu_fork_unlock_fn_t>(unlock_sym));
+	emu_signals_set_hooks(
+		reinterpret_cast<emu_signal_preempt_fn_t>(preempt_sym),
+		reinterpret_cast<emu_signal_deliver_fn_t>(deliver_sym),
+		reinterpret_cast<emu_signal_return_fn_t>(return_sym));
+	emu_signals_set_invalidate_hook(reinterpret_cast<emu_invalidate_code_fn_t>(inv_sym));
+	reinterpret_cast<void (*)(emu_low_mmap_fn_t, emu_low_munmap_fn_t)>(low_mem_sym)(
+		emu_guest32_host_mmap, emu_guest32_host_munmap);
+	return true;
+}
+
+[[maybe_unused]] static void find_backend(void)
 {
 	char self_exe[EMU_BACKEND_PATH_MAX] = "";
 	ssize_t self_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
@@ -176,39 +244,12 @@ static void init_backend_runtime(void)
 			snprintf(results[i].reason, sizeof(results[i].reason), "%s", dlerror());
 			continue;
 		}
-		void* sym = dlsym(handle, "darling_emu_run_thread");
-		void* callback_sym = dlsym(handle, "darling_emu_run_callback");
-		void* lock_sym = dlsym(handle, "darling_emu_lock_before_fork");
-		void* unlock_sym = dlsym(handle, "darling_emu_unlock_after_fork");
-		void* preempt_sym = dlsym(handle, "darling_emu_signal_preempt");
-		void* deliver_sym = dlsym(handle, "darling_emu_signal_deliver");
-		void* return_sym = dlsym(handle, "darling_emu_signal_return");
-		void* inv_sym = dlsym(handle, "darling_emu_invalidate_code_range");
-		void* low_mem_sym = dlsym(handle, "darling_emu_set_low_mem_hooks");
-		if (!sym || !callback_sym || !lock_sym || !unlock_sym || !preempt_sym || !deliver_sym || !return_sym || !inv_sym || !low_mem_sym) {
+		if (!use_backend(handle, paths[i])) {
 			results[i].state = CANDIDATE_SYMBOL_MISSING;
 			snprintf(results[i].reason, sizeof(results[i].reason), "%s", dlerror());
 			dlclose(handle);
 			continue;
 		}
-		if (!emu_backend_abi_matches(reinterpret_cast<emu_abi_version_fn_t>(dlsym(handle, "darling_emu_abi_version")))) {
-			fprintf(stderr, "[mldr/emu] fatal: %s: backend and mldr are from different builds (mldr needs bridge ABI %u)\n",
-				paths[i], EMU_BACKEND_ABI_VERSION);
-			abort();
-		}
-		g_backend_handle = handle;
-		g_run_thread_fn = reinterpret_cast<emu_backend_run_thread_fn>(sym);
-		g_run_callback_fn = reinterpret_cast<emu_backend_run_thread_fn>(callback_sym);
-		emu_elfcalls_set_fork_hooks(
-			reinterpret_cast<emu_fork_lock_fn_t>(lock_sym),
-			reinterpret_cast<emu_fork_unlock_fn_t>(unlock_sym));
-		emu_signals_set_hooks(
-			reinterpret_cast<emu_signal_preempt_fn_t>(preempt_sym),
-			reinterpret_cast<emu_signal_deliver_fn_t>(deliver_sym),
-			reinterpret_cast<emu_signal_return_fn_t>(return_sym));
-		emu_signals_set_invalidate_hook(reinterpret_cast<emu_invalidate_code_fn_t>(inv_sym));
-		reinterpret_cast<void (*)(emu_low_mmap_fn_t, emu_low_munmap_fn_t)>(low_mem_sym)(
-			emu_guest32_host_mmap, emu_guest32_host_munmap);
 		break;
 	}
 
@@ -239,6 +280,21 @@ static void init_backend_runtime(void)
 		fprintf(stderr, "[mldr/emu] skipped %s: %s\n", paths[first_broken],
 			results[first_broken].reason);
 	}
+}
+
+static void init_backend_runtime(void)
+{
+#ifdef DARLING_EMU_LINKED_BACKEND
+	const char* override_path = getenv("DARLING_EMU_BACKEND");
+	if (override_path && *override_path) {
+		fprintf(stderr, "[mldr/emu] fatal: DARLING_EMU_BACKEND=%s: this mldr has its backend linked in and cannot load another\n",
+			override_path);
+		exit(1);
+	}
+	use_backend(nullptr, "the linked backend");
+#else
+	find_backend();
+#endif
 
 	size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
 	void* zero_page = mmap(nullptr, page_sz, PROT_READ | PROT_WRITE,
@@ -263,7 +319,7 @@ int emu_run_thread32(struct emu_i386_state* state, emu_syscall32_cb_t syscall_cb
 	}
 	// Optional in the backend: one built before i386 support still serves x86_64 guests.
 	typedef int (*run_thread32_fn)(struct emu_i386_state*, emu_syscall32_cb_t);
-	run_thread32_fn run_fn = reinterpret_cast<run_thread32_fn>(dlsym(g_backend_handle, "darling_emu_run_thread32"));
+	run_thread32_fn run_fn = reinterpret_cast<run_thread32_fn>(backend_symbol(g_backend_handle, "darling_emu_run_thread32"));
 	if (!run_fn) {
 		fprintf(stderr, "[mldr/emu] the backend has no darling_emu_run_thread32: it cannot run an i386 guest\n");
 		return -1;
@@ -279,7 +335,7 @@ int emu_run_callback32(uint32_t guest_fn, const uint32_t* args, size_t nargs,
 	}
 	typedef int (*run_callback32_fn)(uint32_t, const uint32_t*, size_t, uint32_t*, emu_syscall32_cb_t);
 	run_callback32_fn run_fn = reinterpret_cast<run_callback32_fn>(
-		dlsym(g_backend_handle, "darling_emu_run_callback32"));
+		backend_symbol(g_backend_handle, "darling_emu_run_callback32"));
 	if (!run_fn) {
 		fprintf(stderr, "[mldr/emu] the backend has no darling_emu_run_callback32: it cannot run an i386 callback\n");
 		return -1;

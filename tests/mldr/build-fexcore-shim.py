@@ -18,7 +18,7 @@ defines differ a little from FEX's own compile_commands for the shared FEX sourc
 Environment: FEXCORE_SOURCE_DIR (a FEX checkout) and FEXCORE_BUILD_DIR (its build tree, for
 example the result of tests/mldr/build-fex-for-shim.sh) are required, as in CMake. CXX overrides
 clang++, JOBS the compile parallelism. Besides linking with --no-undefined, it checks that the
-library exports every symbol emu_engine.cpp looks up with dlsym. Exits 1 on any failure.
+library exports every symbol emu_engine.cpp looks up with backend_symbol. Exits 1 on any failure.
 """
 import concurrent.futures
 import os
@@ -41,7 +41,7 @@ def die(message):
 READ_COMMANDS = ("add_library", "target_include_directories", "target_compile_options",
                  "target_link_libraries", "target_link_options")
 OTHER_COMMANDS = ("add_dependencies", "add_test", "install", "set_tests_properties", "option",
-                  "message")
+                  "message", "get_target_property")
 
 
 def check_target_commands(cmake_text):
@@ -192,9 +192,9 @@ def main():
     exported = subprocess.run(["nm", "-D", "--defined-only", library], check=True,
                               capture_output=True, text=True).stdout
     with open(os.path.join(MLDR, "emu", "emu_engine.cpp")) as engine:
-        wanted = sorted(set(re.findall(r'dlsym\(\s*\w+,\s*"(darling_emu_\w+)"', engine.read())))
+        wanted = sorted(set(re.findall(r'backend_symbol\(\s*\w+,\s*"(darling_emu_\w+)"', engine.read())))
     if not wanted:
-        die("found no dlsym(\"darling_emu_...\") lookups in emu_engine.cpp")
+        die("found no backend_symbol(\"darling_emu_...\") lookups in emu_engine.cpp")
     missing = [name for name in wanted if not re.search(rf" T {name}$", exported, re.M)]
     if missing:
         die("libdarling-fexcore.so does not export what emu_engine.cpp looks up: " + ", ".join(missing))

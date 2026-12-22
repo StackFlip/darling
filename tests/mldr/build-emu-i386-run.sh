@@ -42,7 +42,19 @@ lowheap=(-Wl,--dynamic-list="$emu/lowheap.dynlist")
 "$cc" -std=gnu11 -g -O2 -fPIC "${defs[@]}" -pthread "${inc[@]}" -c "$root/tests/mldr/emu_x86_64_run.c" -o "$out/obj/emu_x86_64_run.c.o"
 "$cxx" -pthread "$out/obj/emu_x86_64_run.c.o" "$out/obj/emu_syscall.c.o" "$out/obj/emu_elfcalls.c.o" \
 	"$out/obj/emu_guest_alloc32.c.o" "$out/obj/emu_guest_common.c.o" "$out/obj/emu_engine.cpp.o" -ldl -o "$out/emu_x86_64_run"
+# The same as a static executable with the backend linked in, as mldr is built: LINKED_BACKEND lists the object files and
+# archives to link (build-fexcore-shim.py's objects, FEXCore's archives, and static fmt and xxhash)
+if [ -n "${LINKED_BACKEND:-}" ]; then
+	"$cxx" -std=c++17 -g -O2 -DDARLING_EMU_LINKED_BACKEND=1 "${defs[@]}" -pthread "${inc[@]}" -c "$emu/emu_engine.cpp" \
+		-o "$out/obj/emu_engine_linked.cpp.o"
+	# shellcheck disable=SC2086 # a list
+	"$cxx" -static -pthread "$out/obj/emu_x86_64_run.c.o" "$out/obj/emu_syscall.c.o" "$out/obj/emu_elfcalls.c.o" \
+		"$out/obj/emu_guest_alloc32.c.o" "$out/obj/emu_guest_common.c.o" "$out/obj/emu_engine_linked.cpp.o" \
+		-Wl,--start-group $LINKED_BACKEND -Wl,--end-group -o "$out/emu_x86_64_run_static"
+fi
+# away from the static harness, which has the default address too
 "$cc" --target=x86_64-linux-gnu -static -nostdlib -ffreestanding -fno-pic -fno-stack-protector -fno-builtin -O1 -fuse-ld=lld \
+	-Wl,--image-base=0x10000000 \
 	-o "$out/emu_x86_64_guest" "$root/tests/mldr/emu_x86_64_guest.c"
 
 # The i386 Mach-O path: mldr's loader and stack code (loader.c, stack.c, as mldr.c includes them) around the same engine,
