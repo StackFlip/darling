@@ -78,7 +78,7 @@ static bool is_memory_fault(int signum)
 // faults while it runs, whatever the guest blocks.
 static uint64_t running_mask(const struct emu_arm64_signals* thread)
 {
-	return (thread->mask | atomic_load(&thread->captured)) & ~(signal_bit(SIGSEGV) | signal_bit(SIGBUS));
+	return (thread->interruption.mask | atomic_load(&thread->interruption.captured)) & ~(signal_bit(SIGSEGV) | signal_bit(SIGBUS));
 }
 
 void emu_arm64_signal_adopt(struct emu_arm64_signals* thread)
@@ -87,12 +87,14 @@ void emu_arm64_signal_adopt(struct emu_arm64_signals* thread)
 		uint64_t mask;
 		syscall(SYS_rt_sigprocmask, SIG_SETMASK, NULL, &mask, sizeof(mask));
 		current_signals = thread;
+		emu_arm64_host_syscall_adopt(&thread->interruption);
 		if (!emu_arm64_signal_set_mask(thread, mask))
 			abort();
 	} else {
 		const uint64_t all = UINT64_MAX;
 		syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all));
 		current_signals = NULL;
+		emu_arm64_host_syscall_adopt(NULL);
 	}
 }
 
@@ -103,7 +105,7 @@ bool emu_arm64_signal_set_mask(struct emu_arm64_signals* thread, uint64_t mask)
 	const uint64_t all = UINT64_MAX;
 	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all)) < 0)
 		return false;
-	thread->mask = mask & ~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
+	thread->interruption.mask = mask & ~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
 	const uint64_t host_mask = running_mask(thread);
 	return syscall(SYS_rt_sigprocmask, SIG_SETMASK, &host_mask, NULL, sizeof(host_mask)) == 0;
 }
@@ -121,11 +123,11 @@ void emu_arm64_signal_fork_finish(struct emu_arm64_signals* thread, bool child)
 {
 	if (child) {
 		actions_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-		atomic_store(&thread->captured, 0);
+		atomic_store(&thread->interruption.captured, 0);
 	} else {
 		pthread_mutex_unlock(&actions_lock);
 	}
-	if (!emu_arm64_signal_set_mask(thread, thread->mask))
+	if (!emu_arm64_signal_set_mask(thread, thread->interruption.mask))
 		_exit(1);
 }
 
@@ -136,9 +138,9 @@ long emu_arm64_signal_exec(struct emu_arm64_signals* thread, const char* path,
 	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all)) < 0)
 		return -errno;
 
-	const uint64_t captured = atomic_load(&thread->captured);
-	if (captured & ~thread->mask) {
-		emu_arm64_signal_set_mask(thread, thread->mask);
+	const uint64_t captured = atomic_load(&thread->interruption.captured);
+	if (captured & ~thread->interruption.mask) {
+		emu_arm64_signal_set_mask(thread, thread->interruption.mask);
 		return -EINTR;
 	}
 	if (captured) {
@@ -150,10 +152,10 @@ long emu_arm64_signal_exec(struct emu_arm64_signals* thread, const char* path,
 			if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, signum, &thread->pending[index]) < 0 &&
 					syscall(SYS_tgkill, pid, tid, signum) < 0) {
 				const int error = errno;
-				emu_arm64_signal_set_mask(thread, thread->mask);
+				emu_arm64_signal_set_mask(thread, thread->interruption.mask);
 				return -error;
 			}
-			atomic_fetch_and(&thread->captured, ~signal_bit(signum));
+			atomic_fetch_and(&thread->interruption.captured, ~signal_bit(signum));
 		}
 	}
 
@@ -162,23 +164,23 @@ long emu_arm64_signal_exec(struct emu_arm64_signals* thread, const char* path,
 	sigjmp_buf boundary;
 	if (sigsetjmp(boundary, 1)) {
 		atomic_store(&exec_boundary, NULL);
-		emu_arm64_signal_set_mask(thread, thread->mask);
+		emu_arm64_signal_set_mask(thread, thread->interruption.mask);
 		return -EINTR;
 	}
 
 	atomic_store(&exec_boundary, &boundary);
-	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &thread->mask, NULL, sizeof(thread->mask)) == 0)
+	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &thread->interruption.mask, NULL, sizeof(thread->interruption.mask)) == 0)
 		syscall(SYS_execve, path, argv, envp);
 	const int error = errno;
 	atomic_store(&exec_boundary, NULL);
-	emu_arm64_signal_set_mask(thread, thread->mask);
+	emu_arm64_signal_set_mask(thread, thread->interruption.mask);
 	return -error;
 }
 
 long emu_arm64_signal_procmask(struct emu_arm64_vm* vm, struct emu_arm64_signals* thread,
 	int how, uintptr_t new_mask, uintptr_t old_mask, size_t mask_size)
 {
-	const uint64_t old = thread->mask;
+	const uint64_t old = thread->interruption.mask;
 	if (mask_size != sizeof(old))
 		return -EINVAL;
 	if (new_mask) {
@@ -249,10 +251,11 @@ static void handle_host_signal(int signum, siginfo_t* info, void* context)
 	// consumed. This preserves kernel queue limits and realtime ordering
 	// without allocating memory in the signal handler.
 	memcpy(&thread->pending[signum - 1], info, sizeof(*info));
-	atomic_fetch_or(&thread->captured, signal_bit(signum));
+	atomic_fetch_or(&thread->interruption.captured, signal_bit(signum));
 	if (!is_memory_fault(signum))
 		sigaddset(&((ucontext_t*)context)->uc_sigmask, signum);
 	thread->interrupt(thread->cpu);
+	emu_arm64_host_syscall_interrupt(context);
 	sigjmp_buf* boundary = atomic_load(&exec_boundary);
 	if (boundary)
 		siglongjmp(*boundary, 1);
@@ -354,20 +357,20 @@ long emu_arm64_signal_pending_mask(struct emu_arm64_vm* vm, struct emu_arm64_sig
 
 	// Host delivery temporarily blocks captured signals. Only include
 	// signals blocked by the guest, including ones already captured here.
-	pending = (pending | atomic_load(&thread->captured)) & thread->mask;
+	pending = (pending | atomic_load(&thread->interruption.captured)) & thread->interruption.mask;
 	return emu_arm64_vm_write(vm, address, &pending, size) ? 0 : -EFAULT;
 }
 
 bool emu_arm64_signal_pending(struct emu_arm64_signals* thread, siginfo_t* info)
 {
-	const uint64_t available = atomic_load(&thread->captured) & ~thread->mask;
+	const uint64_t available = atomic_load(&thread->interruption.captured) & ~thread->interruption.mask;
 	if (!available)
 		return false;
 
 	const unsigned int index = (unsigned int)__builtin_ctzll(available);
 	// The native signal stays blocked until the guest mask is next applied.
 	*info = thread->pending[index];
-	atomic_fetch_and(&thread->captured, ~signal_bit(index + 1));
+	atomic_fetch_and(&thread->interruption.captured, ~signal_bit(index + 1));
 	return true;
 }
 
@@ -385,8 +388,8 @@ long emu_arm64_signal_suspend(struct emu_arm64_vm* vm, struct emu_arm64_signals*
 	const uint64_t all = UINT64_MAX;
 	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all)) < 0)
 		return -errno;
-	const uint64_t previous = thread->mask;
-	thread->mask = mask & ~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
+	const uint64_t previous = thread->interruption.mask;
+	thread->interruption.mask = mask & ~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
 	for (;;) {
 		while (emu_arm64_signal_pending(thread, info)) {
 			if (emu_arm64_signal_get_action(info->si_signo, action))
@@ -395,7 +398,7 @@ long emu_arm64_signal_suspend(struct emu_arm64_vm* vm, struct emu_arm64_signals*
 				emu_arm64_signal_default(info->si_signo);
 		}
 
-		const uint64_t host_mask = thread->mask | atomic_load(&thread->captured);
+		const uint64_t host_mask = thread->interruption.mask | atomic_load(&thread->interruption.captured);
 		if (syscall(SYS_rt_sigsuspend, &host_mask, sizeof(host_mask)) < 0 && errno != EINTR) {
 			const int error = errno;
 			emu_arm64_signal_set_mask(thread, previous);

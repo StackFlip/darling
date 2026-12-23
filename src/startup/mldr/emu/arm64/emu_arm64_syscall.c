@@ -9,6 +9,7 @@
 // that involve the guest's signal mask or mappings, are in emu_arm64.c.
 
 #include "emu_arm64_syscall.h"
+#include "emu_arm64_host_syscall.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -369,7 +370,7 @@ static long guest_fcntl(struct emu_arm64_vm* vm, const uint64_t* x)
 	default:
 		return -EINVAL;
 	}
-	return result_of(syscall(SYS_fcntl, fd, command, x[2]));
+	return emu_arm64_host_syscall(SYS_fcntl, fd, command, x[2], 0, 0, 0);
 }
 
 static long guest_ioctl(struct emu_arm64_vm* vm, const uint64_t* x)
@@ -387,7 +388,7 @@ static long guest_ioctl(struct emu_arm64_vm* vm, const uint64_t* x)
 	}
 	if (x[2] >= SMALLEST_ADDRESS && !emu_arm64_vm_access(vm, x[2], size, prot))
 		return -EFAULT;
-	return result_of(syscall(SYS_ioctl, (int)x[0], request, x[2]));
+	return emu_arm64_host_syscall(SYS_ioctl, (int)x[0], request, x[2], 0, 0, 0);
 }
 
 static long guest_name_to_handle(struct emu_arm64_vm* vm, const uint64_t* x)
@@ -436,7 +437,7 @@ static long guest_futex_waitv(struct emu_arm64_vm* vm, const uint64_t* x)
 		if (!emu_arm64_vm_access(vm, words[i].address, sizeof(uint32_t), PROT_READ))
 			return -EFAULT;
 	}
-	return result_of(syscall(SYS_futex_waitv, x[0], count, (unsigned int)x[2], x[3], (int)x[4]));
+	return emu_arm64_host_syscall(SYS_futex_waitv, x[0], count, (unsigned int)x[2], x[3], (int)x[4], 0);
 }
 
 static const struct forwarded_syscall* find(uint64_t number)
@@ -484,5 +485,5 @@ long emu_arm64_forward_syscall(struct emu_arm64_vm* vm, const uint64_t* x)
 		if (!argument_ok(vm, x, i, call->args[i]))
 			return -EFAULT;
 	}
-	return result_of(syscall(call->host, x[0], x[1], x[2], x[3], x[4], x[5]));
+	return emu_arm64_host_syscall(call->host, x[0], x[1], x[2], x[3], x[4], x[5]);
 }

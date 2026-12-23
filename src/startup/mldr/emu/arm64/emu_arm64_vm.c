@@ -4,6 +4,7 @@
  */
 
 #include "emu_arm64_vm.h"
+#include "emu_arm64_host_syscall.h"
 
 #include <errno.h>
 #include <linux/futex.h>
@@ -748,9 +749,7 @@ long emu_arm64_vm_futex_wait(struct emu_arm64_vm* vm, uintptr_t address, int fla
 		{.val = expected, .uaddr = address, .flags = FUTEX_32 | flags},
 		{.uaddr = (uintptr_t)&wait.changed, .flags = FUTEX_32 | FUTEX_PRIVATE_FLAG},
 	};
-	long result = syscall(SYS_futex_waitv, words, 2, 0, limit, CLOCK_MONOTONIC);
-	if (result == -1)
-		result = -errno;
+	long result = emu_arm64_host_syscall(SYS_futex_waitv, (long)words, 2, 0, (long)limit, CLOCK_MONOTONIC, 0);
 
 	pthread_mutex_lock(&vm->wait_lock);
 	struct emu_arm64_waiter** link = &vm->waiters;

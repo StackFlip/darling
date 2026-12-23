@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "emu_arm64_backend.h"
+#include "emu_arm64_host_syscall.h"
 
 struct emu_arm64_vm;
 
@@ -33,8 +34,7 @@ struct emu_arm64_signals {
 	struct emu_arm64_sigstack stack;
 	struct darling_emu_arm64* cpu;
 	void (*interrupt)(struct darling_emu_arm64*);
-	uint64_t mask;
-	_Atomic uint64_t captured;
+	struct emu_arm64_interruption interruption;
 	siginfo_t pending[64];
 };
 

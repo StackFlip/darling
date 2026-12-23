@@ -9,7 +9,7 @@ dependencies.
 git submodule update --init --recursive src/external/dynarmic
 cmake -S . -B build -DWITH_DYNARMIC=ON -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON
 cmake --build build --target mldr mldr_dynarmic_test mldr_dynarmic_simd_test mldr_rpc_arch_test
-ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|rpc_arch)$' --output-on-failure
+ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|arm64_vm|arm64_syscall|arm64_host_syscall|rpc_arch)$' --output-on-failure
 ```
 
 `mldr_dynarmic_simd` compares the half-precision and the rounding doubling
@@ -106,9 +106,18 @@ signal delivery during a mask change. It checks pending SIGUSR1, timer-driven
 SIGALRM, and the original mask in both the handler frame and the resumed guest.
 Expect status 57.
 
-The probes cover delivery at guest execution boundaries and return from
-handlers. Guest syscall restart behavior under signals and other realtime
-signal APIs are outside these probes.
+For system calls that a signal interrupts, compile and link
+`dynarmic-signal-restart-guest.c` like the hwcaps guest below. A handler
+installed without `SA_RESTART` must end a blocked `read` with EINTR, and one
+installed with it must run before the read continues, because the read waits
+for the byte that the handler writes. Expect status 0. The
+`mldr_arm64_host_syscall` CTest sends signals at random times around a blocking
+host call and checks that none of them leaves the call blocked.
+
+The probes cover delivery at guest execution boundaries, return from handlers
+and the restart of blocking calls. Named semaphores wait inside the host's C
+library, where a signal with `SA_RESTART` is delivered only after the wait.
+Other realtime signal APIs are outside these probes.
 
 Use the static smoke commands with `dynarmic-getcpu-guest.S`. The guest pins
 itself to the highest host CPU it may use and checks that getcpu reports that
