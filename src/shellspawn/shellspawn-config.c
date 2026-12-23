@@ -26,6 +26,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 // darling-prefsd normally pushes during the launchd bootstrap, before
 // shellspawn is even loaded, so the wait returns at once. This bound only
@@ -46,6 +47,12 @@ void waitForSystemConfig(void)
 	struct sigaction action;
 	struct itimerval timer, oldTimer;
 	int error;
+
+	// Only root may push the configuration, and launchd starts darling-prefsd
+	// with its own identity, as it does shellspawn. In a container whose launchd
+	// is not root nothing can arrive, and darlingserver keeps its defaults.
+	if (geteuid() != 0)
+		return;
 
 	// No SA_RESTART: the timer must interrupt the wait
 	memset(&action, 0, sizeof(action));
