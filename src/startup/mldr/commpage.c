@@ -44,6 +44,7 @@ static const char* SIGNATURE64 = "commpage 64-bit";
 // An i386 process on the same x86 layout: the same offsets and version, at the 32-bit commpage address.
 #define X86_32_COMM_PAGE_BASE_ADDRESS      0xffff0000UL
 #define X86_64_COMM_PAGE_AREA_LENGTH       4096UL
+#define X86_64_USER_SPACE_END              0x0000800000000000ULL
 #define X86_64_COMM_PAGE_THIS_VERSION      14
 #define X86_64_COMM_PAGE_KER_PAGE_SHIFT    0x04D
 #define X86_64_COMM_PAGE_USR_PAGE_SHIFT_64 0x04E
@@ -235,6 +236,20 @@ void commpage_setup_arch(bool _64bit, bool emulated_x86)
 		fprintf(stderr, "Cannot protect commpage: %s\n", strerror(errno));
 		exit(1);
 	}
+
+#if MLDR_EMU_X86_GUEST
+	if (emulated_x86 && _64bit)
+	{
+		// Darwin's x86_64 address space ends at the commpage, and darlingserver refuses Mach calls on addresses above it.
+		// An x86-64 host has its stack up there; this one would give the 2 MiB to the first mmap of the guest. If a part
+		// is taken already it is the host's, and the rest is left as it is.
+		void* above = (uint8_t*)base + length;
+		size_t rest = X86_64_USER_SPACE_END - (uintptr_t)above;
+		void* held = mmap(above, rest, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE, -1, 0);
+		if (held != MAP_FAILED && held != above)
+			munmap(held, rest);
+	}
+#endif
 }
 
 uint64_t get_cpu_caps(void)

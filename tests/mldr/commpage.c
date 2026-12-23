@@ -189,6 +189,26 @@ static int protections_x86_guest(uintptr_t is64)
 		return 26;
 	return 0;
 }
+
+// Darwin gives an x86_64 process no memory above its commpage; the host must not either, up to the 47 bits FEX keeps.
+static int nothing_above_x86_64_commpage(uintptr_t unused)
+{
+	(void) unused;
+	const uintptr_t start = commpage_address_arch(true, true) + commpage_length_arch(true, true);
+	const uintptr_t end = 1UL << 47;
+	const uintptr_t places[] = { start, start + 0x100000, end - 4096 };
+
+	commpage_setup_arch(true, true);
+	for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+		char p[8];
+		perms_at(places[i], p);
+		if (strcmp(p, "---p") != 0)
+			return 30;
+		if (mmap((void*) places[i], 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED)
+			return 31;
+	}
+	return 0;
+}
 #endif
 
 int main(void)
@@ -211,6 +231,7 @@ int main(void)
 #if TEST_EMU_X86_GUEST && DARLING_EMU_GUEST_X86_64
 	check(in_child(protections_x86_guest, 1) == 0,
 		"x86_64 guest commpage: mapped at 0x7fffffe00000, version 14, kIsTranslated, r--p");
+	check(in_child(nothing_above_x86_64_commpage, 0) == 0, "x86_64 guest: no memory between the commpage and 2^47");
 #endif
 #if TEST_EMU_X86_GUEST && DARLING_EMU_GUEST_I386
 	check(in_child(protections_x86_guest, 0) == 0,
