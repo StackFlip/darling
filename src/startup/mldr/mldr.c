@@ -1134,10 +1134,12 @@ static void setup_space(struct load_results* lr, bool is_64_bit) {
 		size = limit.rlim_cur;
 	}
 
-#if DARLING_EMU_GUEST_ARM64
-	if (lr->emulated_arm64) {
+#if DARLING_EMU_GUEST_ARM64 || DARLING_EMU_GUEST_X86_64
+	if (lr->emulated_arm64 || lr->emulated_x86_64) {
 		// The host cannot grow a stack on a Dynarmic memory callback:
-		// Linux sees the host SP. Map the guest stack to its limit and
+		// Linux sees the host SP. For x86_64 programs on an ARM64 host it
+		// can, but not close to another mapping, and new mappings are placed
+		// just below the stack there. Map the guest stack to its limit and
 		// let Linux commit its anonymous pages when the guest uses them.
 		const unsigned long max_stack = 8UL * 1024 * 1024;
 		size = (limit.rlim_cur == RLIM_INFINITY) ? max_stack : limit.rlim_cur;
