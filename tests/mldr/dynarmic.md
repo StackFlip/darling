@@ -99,15 +99,14 @@ The probes cover delivery at guest execution boundaries and return from
 handlers. Guest syscall restart behavior under signals and other realtime
 signal APIs are outside these probes.
 
-Use the static smoke commands with `dynarmic-getcpu-guest.S` to check that
-the guest sees CPU zero and NUMA node zero. Start Darling on an available
-nonzero host CPU with `taskset -c` to exercise the distinction. Expect
-status 51.
+Use the static smoke commands with `dynarmic-getcpu-guest.S`. The guest pins
+itself to the highest host CPU it may use and checks that getcpu reports that
+CPU, because its commpage describes every host CPU. Expect status 51.
 
 For hardware capabilities, compile `dynarmic-hwcaps-guest.c` for ARM64 and link
 it against the ARM64 libSystem as in the dynamic smoke test. The guest checks
-that Darwin reports baseline FP and NEON without inheriting optional
-instructions from the x86-64 host. Expect status 0.
+that Darwin reports the instruction sets the translator implements, and not
+optional ones that it lacks. Expect status 0.
 
 Assemble and link `dynarmic-gettimeofday-guest.S` using the static smoke
 commands. It checks wall-clock time, the optional timezone result pointer,

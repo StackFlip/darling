@@ -49,8 +49,26 @@
 
 #define BACKEND_LIB "libdarling-dynarmic.so"
 
-// Linux ARM64 HWCAP_FP and HWCAP_ASIMD, matching the commpage baseline.
-#define GUEST_ARM64_HWCAP ((UINT64_C(1) << 0) | (UINT64_C(1) << 1))
+// The instruction sets that the translator implements, as Linux ARM64 AT_HWCAP bits and as Darwin commpage bits.
+// They describe the backend, not the x86 host, so both lists change only together with it. Half-precision, FHM, RDM,
+// JSCVT, FRINTTS, SSBS and SB are absent because the backend does not decode all of their instructions.
+enum {
+	LINUX_HWCAP_FP = 0, LINUX_HWCAP_ASIMD = 1, LINUX_HWCAP_AES = 3, LINUX_HWCAP_PMULL = 4, LINUX_HWCAP_SHA1 = 5,
+	LINUX_HWCAP_SHA2 = 6, LINUX_HWCAP_CRC32 = 7, LINUX_HWCAP_ATOMICS = 8, LINUX_HWCAP_LRCPC = 15,
+	LINUX_HWCAP_SHA3 = 17, LINUX_HWCAP_ASIMDDP = 20, LINUX_HWCAP_SHA512 = 21, LINUX_HWCAP_ILRCPC = 26,
+};
+#define HWCAP_BIT(name) (UINT64_C(1) << LINUX_HWCAP_##name)
+#define GUEST_ARM64_HWCAP (HWCAP_BIT(FP) | HWCAP_BIT(ASIMD) | HWCAP_BIT(AES) | HWCAP_BIT(PMULL) | HWCAP_BIT(SHA1) | \
+	HWCAP_BIT(SHA2) | HWCAP_BIT(CRC32) | HWCAP_BIT(ATOMICS) | HWCAP_BIT(LRCPC) | HWCAP_BIT(SHA3) | \
+	HWCAP_BIT(ASIMDDP) | HWCAP_BIT(SHA512) | HWCAP_BIT(ILRCPC))
+#define GUEST_ARM64_COMMPAGE_CAPS (kHasNeon | kHasVfp | kHasFMA | kCache64 | kHasARMv8Crypto | kHasARMv81Atomics | \
+	kHasARMv8Crc32 | kHasARMv82SHA512 | kHasARMv82SHA3)
+
+static uint8_t online_cpus(void)
+{
+	const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	return cpus < 1 ? 1 : cpus > UINT8_MAX ? UINT8_MAX : (uint8_t)cpus;
+}
 
 static struct emu_arm64_vm guest_vm = EMU_ARM64_VM_INITIALIZER;
 
@@ -118,9 +136,9 @@ uintptr_t emu_arm64_setup_commpage(void)
 		exit(1);
 	}
 
-	// ARM64 baseline instruction set only. Host x86 feature bits do not
-	// describe what the translator supports.
-	const uint64_t caps = kHasNeon | kHasVfp | kHasFMA | kCache64 | kUP | (1 << kNumCPUsShift);
+	// Guest threads are host threads, so they run on every host CPU.
+	const uint8_t cpus = online_cpus();
+	const uint64_t caps = GUEST_ARM64_COMMPAGE_CAPS | (uint64_t)cpus << kNumCPUsShift | (cpus == 1 ? kUP : 0);
 	const uint32_t caps32 = (uint32_t)caps;
 	const uint16_t version = _COMM_PAGE_THIS_VERSION;
 #define FIELD(name) (page + (_COMM_PAGE_##name - _COMM_PAGE64_BASE_ADDRESS))
@@ -128,7 +146,7 @@ uintptr_t emu_arm64_setup_commpage(void)
 	memcpy(FIELD(VERSION), &version, sizeof(version));
 	memcpy(FIELD(CPU_CAPABILITIES64), &caps, sizeof(caps));
 	memcpy(FIELD(CPU_CAPABILITIES), &caps32, sizeof(caps32));
-	*FIELD(ACTIVE_CPUS) = *FIELD(PHYSICAL_CPUS) = *FIELD(LOGICAL_CPUS) = 1;
+	*FIELD(ACTIVE_CPUS) = *FIELD(PHYSICAL_CPUS) = *FIELD(LOGICAL_CPUS) = cpus;
 	*FIELD(CACHE_LINESIZE) = 64;
 	*FIELD(USER_PAGE_SHIFT_64) = *FIELD(KERNEL_PAGE_SHIFT) = page_shift;
 	struct sysinfo info;
@@ -1263,14 +1281,15 @@ static long linux_syscall(struct darling_emu_arm64_state* state)
 	case 157: // setsid
 		return io_result(syscall(SYS_setsid));
 	case 168: { // getcpu
-		// The ARM64 commpage describes one guest CPU. Guest pthreads
-		// can move between host CPUs without changing that topology.
-		const unsigned int zero = 0;
+		unsigned int cpu, node;
 		const struct emu_arm64_vm_output outputs[] = {
-			{x[0], &zero, x[0] ? sizeof(zero) : 0},
-			{x[1], &zero, x[1] ? sizeof(zero) : 0},
+			{x[0], &cpu, x[0] ? sizeof(cpu) : 0},
+			{x[1], &node, x[1] ? sizeof(node) : 0},
 		};
-		return emu_arm64_vm_write_outputs(&guest_vm, outputs, 2) ? 0 : -EFAULT;
+		const long result = io_result(syscall(SYS_getcpu, &cpu, &node, NULL));
+		if (result == 0 && !emu_arm64_vm_write_outputs(&guest_vm, outputs, 2))
+			return -EFAULT;
+		return result;
 	}
 	case 169: { // gettimeofday
 		struct timeval time;
