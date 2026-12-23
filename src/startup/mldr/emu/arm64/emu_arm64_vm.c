@@ -711,6 +711,60 @@ long emu_arm64_vm_unmap(struct emu_arm64_vm* vm, uintptr_t addr, size_t size)
 	return result;
 }
 
+// `size` up to the end of the guest page it ends in
+static size_t guest_page_round(size_t size)
+{
+	const size_t mask = EMU_ARM64_PAGE_SIZE - 1;
+	return size > SIZE_MAX - mask ? size : (size + mask) & ~mask;
+}
+
+// The same for a range that starts a guest page, if the rest of its last page is guest memory
+static size_t guest_page_span(struct emu_arm64_vm* vm, uintptr_t addr, size_t size)
+{
+	const size_t whole = guest_page_round(size);
+	size_t mapped = size;
+	if ((addr & (EMU_ARM64_PAGE_SIZE - 1)) || !page_span(addr, &mapped) || whole <= mapped || whole > UINTPTR_MAX - addr)
+		return size;
+	return access_locked(vm, addr + mapped, whole - mapped, PROT_NONE) ? whole : size;
+}
+
+long emu_arm64_vm_syscall_map(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot, int flags, int fd, off_t offset)
+{
+	if ((flags & MAP_ANONYMOUS) && !(flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)))
+		size = guest_page_round(size);
+	return emu_arm64_vm_map(vm, addr, size, prot, flags, fd, offset);
+}
+
+long emu_arm64_vm_syscall_protect(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot)
+{
+	lock_vm(vm, true);
+	const long result = protect_locked(vm, addr, guest_page_span(vm, addr, size), prot);
+	unlock_vm(vm);
+	return result;
+}
+
+long emu_arm64_vm_syscall_remap(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size, size_t new_size,
+	int flags, uintptr_t new_addr)
+{
+	lock_vm(vm, true);
+	const size_t old_span = guest_page_span(vm, addr, old_size);
+	const long result = remap_locked(vm, addr, old_size, new_size, flags, new_addr);
+	// The rest of the last page that moved goes away with it.
+	size_t moved = old_size;
+	if (result >= 0 && (uintptr_t)result != addr && !(flags & MREMAP_DONTUNMAP) && page_span(addr, &moved) && old_span > moved)
+		unmap_locked(vm, addr + moved, old_span - moved);
+	unlock_vm(vm);
+	return result;
+}
+
+long emu_arm64_vm_syscall_unmap(struct emu_arm64_vm* vm, uintptr_t addr, size_t size)
+{
+	lock_vm(vm, true);
+	const long result = unmap_locked(vm, addr, guest_page_span(vm, addr, size));
+	unlock_vm(vm);
+	return result;
+}
+
 long emu_arm64_vm_futex_wake(struct emu_arm64_vm* vm, uintptr_t address, int flags, int count)
 {
 	lock_vm(vm, false);

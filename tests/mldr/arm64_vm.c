@@ -323,8 +323,64 @@ static void test_remap(void)
 	emu_arm64_vm_destroy(&vm);
 }
 
+// The system calls of the guest act on whole 16 KiB pages, like those of a kernel with such pages. A program that asks for
+// 88560 bytes may use, share, protect and free 0x18000 of them.
+static void test_guest_pages(void)
+{
+	const size_t guest = EMU_ARM64_PAGE_SIZE, page = (size_t)sysconf(_SC_PAGESIZE);
+	if (page >= guest)
+		return;
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS, rw = PROT_READ | PROT_WRITE;
+	const size_t size = 88560, span = 0x18000;
+	const long mapped = emu_arm64_vm_syscall_map(&vm, 0, size, rw, flags, -1, 0);
+	CHECK(mapped > 0 && mapped % guest == 0);
+	const uintptr_t address = (uintptr_t)mapped;
+	CHECK(emu_arm64_vm_access(&vm, address, span, rw) && !emu_arm64_vm_access(&vm, address + span, 1, PROT_NONE));
+
+	CHECK(emu_arm64_vm_syscall_protect(&vm, address, size, PROT_READ) == 0);
+	CHECK(emu_arm64_vm_access(&vm, address, span, PROT_READ) && !emu_arm64_vm_access(&vm, address + span - 1, 1, PROT_WRITE));
+	// one page of the guest, and nothing after it
+	CHECK(emu_arm64_vm_syscall_protect(&vm, address, 1, rw) == 0);
+	CHECK(emu_arm64_vm_access(&vm, address, guest, rw) && !emu_arm64_vm_access(&vm, address + guest, 1, PROT_WRITE));
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, address, size) == 0);
+	CHECK(vm.count == 0);
+
+	// a moved mapping leaves nothing behind
+	const long source = emu_arm64_vm_syscall_map(&vm, 0, page, rw, flags, -1, 0);
+	const long target = emu_arm64_vm_syscall_map(&vm, 0, guest, rw, flags, -1, 0);
+	CHECK(source > 0 && target > 0);
+	CHECK(emu_arm64_vm_syscall_remap(&vm, source, page, page, MREMAP_MAYMOVE | MREMAP_FIXED, target) == target);
+	CHECK(!emu_arm64_vm_access(&vm, source, 1, PROT_NONE) && !emu_arm64_vm_access(&vm, source + page, 1, PROT_NONE));
+	CHECK(emu_arm64_vm_access(&vm, target, guest, rw));
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, target, guest) == 0 && vm.count == 0);
+
+	// A file has no host pages after its end, and a fixed mapping must not replace its neighbour: both keep their size.
+	char name[] = "/tmp/arm64-vm-XXXXXX";
+	const int file = mkstemp(name);
+	CHECK(file >= 0 && unlink(name) == 0 && ftruncate(file, page) == 0);
+	const long view = emu_arm64_vm_syscall_map(&vm, 0, page, PROT_READ, MAP_PRIVATE, file, 0);
+	CHECK(view > 0 && emu_arm64_vm_access(&vm, view, page, PROT_READ) && !emu_arm64_vm_access(&vm, view + page, 1, PROT_NONE));
+	CHECK(emu_arm64_vm_syscall_protect(&vm, view, page, rw) == 0);
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, view, page) == 0 && vm.count == 0 && close(file) == 0);
+	const long whole = emu_arm64_vm_syscall_map(&vm, 0, guest, rw, flags, -1, 0);
+	const uint64_t kept = 0x1122334455667788;
+	CHECK(whole > 0 && emu_arm64_vm_write(&vm, whole + page, &kept, sizeof(kept)));
+	CHECK(emu_arm64_vm_syscall_map(&vm, whole, page, rw, flags | MAP_FIXED, -1, 0) == whole);
+	CHECK(*(uint64_t*)(whole + page) == kept);
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, whole, guest) == 0);
+
+	CHECK(emu_arm64_vm_syscall_map(&vm, 0, 0, rw, flags, -1, 0) == -EINVAL);
+	CHECK(emu_arm64_vm_syscall_map(&vm, 0, SIZE_MAX, rw, flags, -1, 0) < 0);
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, guest, 0) == -EINVAL);
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, guest + 1, guest) == -EINVAL);
+	CHECK(emu_arm64_vm_syscall_unmap(&vm, guest, SIZE_MAX) == -EINVAL);
+	emu_arm64_vm_destroy(&vm);
+}
+
 int main(void)
 {
+	test_guest_pages();
 	test_remap();
 	test_anonymous_placement();
 	test_anonymous_memory_leaves_the_shared_region_free();

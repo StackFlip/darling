@@ -1395,15 +1395,15 @@ static long linux_syscall(struct darling_emu_arm64_state* state)
 	case 212: // recvmsg
 		return socket_message(x, x[8] == 212);
 	case 215: // munmap
-		return emu_arm64_vm_unmap(&guest_vm, x[0], x[1]);
+		return emu_arm64_vm_syscall_unmap(&guest_vm, x[0], x[1]);
 	case 216: // mremap
-		return emu_arm64_vm_remap(&guest_vm, x[0], x[1], x[2], (int)x[3], x[4]);
+		return emu_arm64_vm_syscall_remap(&guest_vm, x[0], x[1], x[2], (int)x[3], x[4]);
 	case 221: // execve
 		return exec_guest(x);
 	case 222: // mmap
-		return emu_arm64_vm_map(&guest_vm, x[0], x[1], x[2], x[3], x[4], x[5]);
+		return emu_arm64_vm_syscall_map(&guest_vm, x[0], x[1], x[2], x[3], x[4], x[5]);
 	case 226: // mprotect
-		return emu_arm64_vm_protect(&guest_vm, x[0], x[1], x[2]);
+		return emu_arm64_vm_syscall_protect(&guest_vm, x[0], x[1], x[2]);
 	case 233: // madvise
 		return emu_arm64_vm_advise(&guest_vm, x[0], x[1], (int)x[2]);
 	case 260: { // wait4

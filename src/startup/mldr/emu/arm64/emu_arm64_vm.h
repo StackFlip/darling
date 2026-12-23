@@ -85,4 +85,13 @@ long emu_arm64_vm_remap(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size
 	int flags, uintptr_t new_addr);
 long emu_arm64_vm_unmap(struct emu_arm64_vm* vm, uintptr_t addr, size_t size);
 
+// The same operations as system calls of the guest. They act on whole EMU_ARM64_PAGE_SIZE pages, as on a kernel with such
+// pages, where the host's are smaller. File and MAP_FIXED mappings keep the host's granularity: a file has no pages after
+// its end, and what follows a fixed mapping may be in use.
+long emu_arm64_vm_syscall_map(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot, int flags, int fd, off_t offset);
+long emu_arm64_vm_syscall_protect(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot);
+long emu_arm64_vm_syscall_remap(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size, size_t new_size,
+	int flags, uintptr_t new_addr);
+long emu_arm64_vm_syscall_unmap(struct emu_arm64_vm* vm, uintptr_t addr, size_t size);
+
 #endif
