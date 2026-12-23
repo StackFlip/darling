@@ -309,6 +309,11 @@ struct load_results {
 	/* The real main load owns this FD until the sole pre-guest observation. */
 	int main_image_fd;
 	uint64_t main_slice_offset, main_slice_size;
+	// LC_CODE_SIGNATURE of the main executable, relative to its slice; both 0 without one
+	uint32_t main_signature_offset, main_signature_size;
+
+	// for the apple vector: 40 hexadecimal digits, or empty when the executable has no usable signature
+	char executable_boothash[41];
 };
 
 // The 64-bit Mach-O cputype this host runs itself.

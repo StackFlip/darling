@@ -185,6 +185,7 @@ static int code_signing_gate(int fd, uint64_t image_offset, struct load_results*
 static void seal_segment(const char* name, uintptr_t address, uint64_t file_size, int prot);
 static void process_special_env(struct load_results* lr);
 static void start_thread(struct load_results* lr);
+static void read_executable_boothash(struct load_results* lr);
 static bool is_kernel_at_least(int major, int minor);
 static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
 #if defined(__x86_64__) || defined(__aarch64__)
@@ -392,6 +393,8 @@ int main(int argc, char** argv, char** envp)
 	// that tells dyld the outcome; it needs the darlingserver connection, and it must be
 	// called from main() (see the helper).
 	mldr_load_results.ptrauth_disabled = maybe_disable_ptrauth(mldr_load_results.arm64e);
+
+	read_executable_boothash(&mldr_load_results);
 
 #if DARLING_EMU_GUEST_ARM64
 	if (mldr_load_results.emulated_arm64)
@@ -1402,6 +1405,24 @@ static void seal_segment(const char* name, uintptr_t address, uint64_t file_size
 		fprintf(stderr, "mldr: warning: cannot seal %.16s of %s: %s\n", name,
 			exec_path ? exec_path : "(unknown)", strerror(-ret));
 	}
+}
+
+// XNU passes "executable_boothash" to every signed executable: libmalloc derives its bucketing keys from it, and aborts
+// security-critical processes (launchd) that did not get it. Only ARM64 processes get it here, because the malloc
+// zones that read it are the default there; an x86_64 process keeps the vector it had.
+static void read_executable_boothash(struct load_results* lr) {
+	union {
+		struct { uint64_t first, second; uint32_t last; } words;
+		uint8_t bytes[20];
+	} hash;
+
+	if (lr->cputype != CPU_TYPE_ARM64 || lr->main_signature_size == 0 || lr->main_image_fd < 0)
+		return;
+	if (dserver_rpc_executable_boothash(lr->main_image_fd, lr->main_slice_offset, lr->main_signature_offset,
+	                                    lr->main_signature_size, &hash.words.first, &hash.words.second, &hash.words.last) != 0)
+		return;
+	for (size_t i = 0; i < sizeof(hash.bytes); ++i)
+		snprintf(lr->executable_boothash + 2 * i, 3, "%02x", hash.bytes[i]);
 }
 
 static void start_thread(struct load_results* lr) {

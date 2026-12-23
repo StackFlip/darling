@@ -103,7 +103,7 @@ static bool vector_has_prefix(char** vector, size_t count, const char* prefix)
 
 // Builds the initial stack and reads the apple vector back the way dyld does:
 // the entries up to the first NULL after envp.
-static size_t build_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nano, char** apple, size_t apple_max, bool* terminated)
+static size_t build_signed_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nano, const char* boothash, char** apple, size_t apple_max, bool* terminated)
 {
 	static char* argv[] = { "prog", NULL };
 	static char* envp[] = { "A=B", NULL };
@@ -129,6 +129,7 @@ static size_t build_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nan
 	lr.envp = envp;
 	lr.kernfd = 3;
 	lr.ptrauth_disabled = ptrauth_disabled;
+	snprintf(lr.executable_boothash, sizeof(lr.executable_boothash), "%s", boothash);
 
 	setup_stack64("/bin/prog", &lr);
 
@@ -147,6 +148,29 @@ static size_t build_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nan
 		apple[count++] = (char*) *sp++;
 	*terminated = *sp == 0;
 	return count;
+}
+
+static size_t build_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nano, char** apple, size_t apple_max, bool* terminated)
+{
+	return build_signed_apple_vector(have_rseq, ptrauth_disabled, nano, "", apple, apple_max, terminated);
+}
+
+// XNU's exec_add_apple_strings() passes "executable_boothash=" and 40 hexadecimal digits for a signed executable, and
+// nothing for an unsigned one.
+static void test_boothash(void)
+{
+#define BOOTHASH "00112233445566778899aabbccddeeff01234567"
+	char* apple[16];
+	bool terminated;
+
+	const size_t without = build_signed_apple_vector(true, true, true, "", apple, 16, &terminated);
+	check(terminated && !vector_has_prefix(apple, without, "executable_boothash"), "unsigned: no boot hash");
+	size_t count = build_signed_apple_vector(true, true, true, BOOTHASH, apple, 16, &terminated);
+	check(terminated && count == without + 1, "signed: one more entry next to all optional ones, NULL after the last");
+	check(vector_has(apple, count, "executable_boothash=" BOOTHASH), "signed: the boot hash");
+	check(vector_has(apple, count, "MallocNanoZone=1") && vector_has_prefix(apple, count, "elf_calls="), "signed: other entries intact");
+	count = build_signed_apple_vector(false, false, false, BOOTHASH, apple, 16, &terminated);
+	check(terminated && vector_has(apple, count, "executable_boothash=" BOOTHASH), "signed: the boot hash without the optional entries");
 }
 
 int main(void)
@@ -186,5 +210,6 @@ int main(void)
 	count = build_apple_vector(false, false, false, apple, 16, &terminated);
 	check(count == 3 && terminated && !vector_has(apple, count, "MallocNanoZone=1"), "no Nano without request");
 #endif
+	test_boothash();
 	return failures ? 1 : 0;
 }

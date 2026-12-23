@@ -51,6 +51,7 @@
 #define __user
 
 #define EXECUTABLE_PATH "executable_path="
+#define EXECUTABLE_BOOTHASH "executable_boothash="
 
 #if defined(GEN_32BIT) && DARLING_EMU_GUEST_PPC
 // the words of a PowerPC guest's stack are big-endian
@@ -172,10 +173,13 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	intptr_t rseq_cpu_offset = 0;
 	char __user* ptrauth_user = NULL;
 #endif
-	char __user* applep_contents[MLDR_APPLEP_COUNT + 1];
+	// two more for the Nano request and the boot hash
+	char __user* applep_contents[MLDR_APPLEP_COUNT + 2];
 	const char nano[] = "MallocNanoZone=1";
 	const bool nano_enabled = (lr->exec_spawn_flags & MLDR_EXEC_SPAWN_NANO) != 0;
 	const size_t nano_size = nano_enabled ? sizeof(nano) : 0;
+	const bool have_boothash = lr->executable_boothash[0] != 0;
+	const size_t boothash_size = have_boothash ? sizeof(EXECUTABLE_BOOTHASH) - 1 + sizeof(lr->executable_boothash) : 0;
 	const size_t arch_size = MLDR_TSD_SLOT_SIZE + MLDR_ELFCALLS_SIZE_SIZE + MLDR_RSEQ_CPU_SIZE + MLDR_PTRAUTH_SIZE;
 	size_t argc = 0, envc = 0, string_bytes = 0;
 	while (argc < lr->argc && lr->argv[argc])
@@ -250,9 +254,9 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	sp = (user_long_t*) (lr->stack_top & ~(sizeof(user_long_t)-1));
 
 	// Include terminating NULLs, optional apple entries and padding for a 16-byte aligned SP.
-	const size_t words = 2 + (argc + 1) + (envc + 1) + MLDR_APPLEP_COUNT + nano_enabled;
+	const size_t words = 2 + (argc + 1) + (envc + 1) + MLDR_APPLEP_COUNT + nano_enabled + have_boothash;
 	const size_t bytes = exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls)
-		+ arch_size + nano_size + (copy_strings ? string_bytes : 0);
+		+ arch_size + nano_size + boothash_size + (copy_strings ? string_bytes : 0);
 	const size_t needed = (words + user_long_count(bytes)) * sizeof(user_long_t);
 	const uintptr_t stack_start = ((uintptr_t)sp - needed) & ~(uintptr_t)15;
 	if (needed > lr->stack_map_size || lr->stack_top - stack_start > lr->stack_map_size)
@@ -350,6 +354,11 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	if (nano_enabled) {
 		cursor -= nano_size;
 		applep_contents[applep_count++] = memcpy(cursor, nano, nano_size);
+	}
+	if (have_boothash) {
+		cursor -= boothash_size;
+		snprintf(cursor, boothash_size, EXECUTABLE_BOOTHASH "%s", lr->executable_boothash);
+		applep_contents[applep_count++] = cursor;
 	}
 	applep_contents[applep_count++] = NULL;
 

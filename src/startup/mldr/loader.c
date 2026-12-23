@@ -91,7 +91,8 @@ static void mldr_check_commands32(const uint8_t* cmds, uint32_t ncmds, uint32_t 
 		}
 		// the commands the loader reads fields of without a size check of its own
 		if ((lc->cmd == LC_LOAD_DYLINKER && lc->cmdsize < sizeof(struct dylinker_command)) ||
-		    (lc->cmd == LC_UUID && lc->cmdsize < sizeof(struct uuid_command)))
+		    (lc->cmd == LC_UUID && lc->cmdsize < sizeof(struct uuid_command)) ||
+		    (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize < sizeof(struct linkedit_data_command)))
 		{
 			fprintf(stderr, "Load command %u of the Mach-O image is truncated.\n", i);
 			exit(1);
@@ -1019,6 +1020,16 @@ no_slide:;
 				{
 					struct uuid_command* ue = (struct uuid_command*) lc;
 					memcpy(lr->uuid, ue->uuid, sizeof(ue->uuid));
+				}
+				break;
+			}
+			case LC_CODE_SIGNATURE:
+			{
+				if (header.filetype == MH_EXECUTE)
+				{
+					const struct linkedit_data_command* signature = (const struct linkedit_data_command*) lc;
+					lr->main_signature_offset = signature->dataoff;
+					lr->main_signature_size = signature->datasize;
 				}
 				break;
 			}
