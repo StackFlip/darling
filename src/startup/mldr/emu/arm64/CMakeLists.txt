@@ -3,7 +3,9 @@
 set(DYNARMIC_FRONTENDS A64)
 set(DYNARMIC_TESTS OFF)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF)
-set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT ON)
+# This option makes the whole code cache writable and not executable during each translation. The CPUs of a process
+# share one cache, so another thread that runs translated code meanwhile would fault.
+set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(BUILD_SHARED_LIBS OFF)
