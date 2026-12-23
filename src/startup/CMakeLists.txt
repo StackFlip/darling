@@ -92,7 +92,7 @@ if (DARLING_EMU_GUESTS)
 	endforeach()
 endif()
 
-add_executable(darling darling.c launcher-env.c launcher-hostlink.c launcher-ids.c launcher-locale.c launcher-mode.c launcher-openargs.c launcher-prefix.c launcher-pulse.c launcher-server.c launcher-tmp.c launcher-path.c launcher-workdir.c muvm-trampoline.c)
+add_executable(darling darling.c launcher-env.c launcher-hostlink.c launcher-ids.c launcher-locale.c launcher-marker.c launcher-mode.c launcher-openargs.c launcher-prefix.c launcher-pulse.c launcher-server.c launcher-status.c launcher-tmp.c launcher-path.c launcher-workdir.c muvm-trampoline.c)
 # The launcher hands emulated programs to muvm on hosts whose pages are too large for the backend; the
 # compatibility-mode backend runs on the host's own pages and needs none of it.
 if (NOT DARLING_EMU_COMPAT32)
@@ -106,7 +106,10 @@ endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/src/external/darlingserver/include ${CMAKE_SOURCE_DIR}/src/external/darlingserver/include)
 
-install(TARGETS darling DESTINATION bin
+# an unprivileged launcher finds its installation prefix from <prefix>/<bindir>/darling
+file(RELATIVE_PATH darling_launcher_bindir "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_FULL_BINDIR}")
+target_compile_definitions(darling PRIVATE LAUNCHER_BINDIR=\"${darling_launcher_bindir}\")
+install(TARGETS darling DESTINATION ${CMAKE_INSTALL_BINDIR}
     PERMISSIONS
     OWNER_READ OWNER_WRITE OWNER_EXECUTE
     GROUP_READ GROUP_EXECUTE
@@ -116,6 +119,7 @@ install(TARGETS darling DESTINATION bin
 # Optional binfmt_misc handler for Mach-O files on the host. It is installed outside lib/binfmt.d so
 # that distributions which scan that directory do not enable it without the administrator's consent.
 add_executable(darling-binfmt binfmt/darling-binfmt.c)
+target_compile_definitions(darling-binfmt PRIVATE HOST_LAUNCHER=\"${CMAKE_INSTALL_FULL_BINDIR}/darling\")
 install(TARGETS darling-binfmt DESTINATION libexec/darling/bin)
 configure_file(binfmt/darling-host.conf.in ${CMAKE_CURRENT_BINARY_DIR}/darling.conf @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/darling.conf DESTINATION share/darling/binfmt)
@@ -130,9 +134,14 @@ target_compile_definitions(darling-binfmt-test PRIVATE
 	GUEST_MLDR=\"${Darling_binfmt_test_dir}/mldr\")
 
 # host build of darpath; the Darling build is in src/tools
-add_executable(darpath_host ${CMAKE_SOURCE_DIR}/src/tools/darpath.c)
+add_executable(darpath_host ${CMAKE_SOURCE_DIR}/src/tools/darpath.c ${CMAKE_SOURCE_DIR}/src/tools/darpath-map.c)
 set_target_properties(darpath_host PROPERTIES OUTPUT_NAME darpath)
-install(TARGETS darpath_host DESTINATION bin)
+install(TARGETS darpath_host DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# The prefix mappings darpath makes (--map/--unmap/--maps) are ordinary symbolic links in the prefix
+add_executable(darpath_map_test ${CMAKE_SOURCE_DIR}/tests/darpath/map.c ${CMAKE_SOURCE_DIR}/src/tools/darpath-map.c)
+target_include_directories(darpath_map_test PRIVATE ${CMAKE_SOURCE_DIR}/src/tools)
+add_test(NAME darpath_map COMMAND darpath_map_test)
 
 if (DARLING_CROSS_BUILD)
 	# rtsig cannot run when it is built for the target, so use the copy built
@@ -218,10 +227,33 @@ add_executable(launcher_tmp_test ${CMAKE_SOURCE_DIR}/tests/launcher/tmp.c launch
 target_include_directories(launcher_tmp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME launcher_tmp COMMAND launcher_tmp_test)
 
+# the prefix's tmp and var directories become links to private/tmp and private/var
+add_executable(launcher_prefix_links_test ${CMAKE_SOURCE_DIR}/tests/launcher/prefix-links.c launcher-tmp.c)
+target_include_directories(launcher_prefix_links_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME launcher_prefix_links COMMAND launcher_prefix_links_test)
+
 # the launcher's mode selection, install prefix and user name rules, and the process tree walk
 add_executable(launcher_mode_test ${CMAKE_SOURCE_DIR}/tests/launcher/mode.c launcher-mode.c launcher-server.c)
 target_include_directories(launcher_mode_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME launcher_mode COMMAND launcher_mode_test)
+# the same for a launcher installed into another directory than bin
+add_executable(launcher_mode_bindir_test ${CMAKE_SOURCE_DIR}/tests/launcher/mode.c launcher-mode.c launcher-server.c)
+target_include_directories(launcher_mode_bindir_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(launcher_mode_bindir_test PRIVATE LAUNCHER_BINDIR=\"program\")
+add_test(NAME launcher_mode_bindir COMMAND launcher_mode_bindir_test)
+
+# chooseFsMode(), cut out of darling.c: a used prefix is not switched to copy mode by itself
+add_custom_command(
+	OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fallback.inc
+	COMMAND sh ${CMAKE_SOURCE_DIR}/tests/launcher/extract-fallback.sh
+		${CMAKE_CURRENT_SOURCE_DIR}/darling.c ${CMAKE_CURRENT_BINARY_DIR}/fallback.inc
+	DEPENDS ${CMAKE_SOURCE_DIR}/tests/launcher/extract-fallback.sh ${CMAKE_CURRENT_SOURCE_DIR}/darling.c
+	VERBATIM
+)
+add_executable(launcher_fallback_test ${CMAKE_SOURCE_DIR}/tests/launcher/fallback.c launcher-mode.c
+	${CMAKE_CURRENT_BINARY_DIR}/fallback.inc)
+target_include_directories(launcher_fallback_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME launcher_fallback COMMAND launcher_fallback_test)
 
 # how the rootless launcher examines and joins the container's namespaces
 add_executable(launcher_rootless_ns_test ${CMAKE_SOURCE_DIR}/tests/launcher/rootless-ns.c launcher-server.c)
@@ -261,14 +293,29 @@ add_executable(launcher_prefix_state_test ${CMAKE_SOURCE_DIR}/tests/launcher/pre
 target_include_directories(launcher_prefix_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME launcher_prefix_state COMMAND launcher_prefix_state_test)
 
+# `darling prefix`: the marker, the kinds of directory a prefix command works from, and the tree
+# removal behind `prefix delete` (links are never followed)
+add_executable(launcher_marker_test ${CMAKE_SOURCE_DIR}/tests/launcher/marker.c launcher-marker.c)
+target_include_directories(launcher_marker_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME launcher_marker COMMAND launcher_marker_test)
+
 # named profile selection is pure path construction and validation
 add_executable(launcher_profile_prefix_test ${CMAKE_SOURCE_DIR}/tests/launcher/profile-prefix.c)
 target_include_directories(launcher_profile_prefix_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME launcher_profile_prefix COMMAND launcher_profile_prefix_test)
 
+# `darling status` renders facts it is given as one JSON document, and the probes it gathers them
+# with read files this test makes itself
+add_executable(launcher_status_test ${CMAKE_SOURCE_DIR}/tests/launcher/status.c launcher-status.c launcher-mode.c)
+target_include_directories(launcher_status_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME launcher_status COMMAND launcher_status_test)
+
 # Refusing a second init must precede all prefix mutation when a server is live.
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if (Python3_Interpreter_FOUND)
+	# The document `darling status --json` prints has to be readable by a real JSON parser.
+	add_test(NAME launcher_status_json
+		COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/launcher/status-json.py $<TARGET_FILE:launcher_status_test>)
 	add_test(NAME binfmt_host_config
 		COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/binfmt-config.py
 			${CMAKE_CURRENT_BINARY_DIR}/darling.conf ${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/darling-binfmt)
@@ -286,6 +333,10 @@ if (Python3_Interpreter_FOUND)
 	add_test(NAME launcher_stale_init_pid
 		COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/launcher/stale-init-pid.py
 			${CMAKE_SOURCE_DIR}/src/startup)
+	# the pty forwarding of `darling shell` must not lose input or output
+	add_test(NAME launcher_shell_loop
+		COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/launcher/shell-loop.py
+			${CMAKE_SOURCE_DIR}/src/startup/darling.c --cc ${CMAKE_C_COMPILER})
 endif()
 # shellspawn's accept loop, with shellspawn.c built for the host as it is and
 # accept, usleep, perror and fork replaced through the linker. shellspawn.c
@@ -304,6 +355,16 @@ target_include_directories(shellspawn_accept_test PRIVATE
 target_link_options(shellspawn_accept_test PRIVATE
 	-Wl,--wrap=accept,--wrap=usleep,--wrap=perror,--wrap=fork)
 add_test(NAME shellspawn_accept COMMAND shellspawn_accept_test)
+
+# SHELLSPAWN_CLEARENV: the command does not get what shellspawn inherited
+add_executable(shellspawn_clear_env_test
+	${CMAKE_SOURCE_DIR}/tests/shellspawn/clear-env.c
+	${CMAKE_SOURCE_DIR}/src/shellspawn/shellspawn.c
+	${CMAKE_SOURCE_DIR}/src/shellspawn/duct_signals.c)
+target_include_directories(shellspawn_clear_env_test PRIVATE
+	${CMAKE_SOURCE_DIR}/src/shellspawn
+	${CMAKE_CURRENT_BINARY_DIR}/shellspawn-host-include)
+add_test(NAME shellspawn_clear_env COMMAND shellspawn_clear_env_test)
 
 # darling-prefsd runs inside the prefix (src/prefsd); its checks on the
 # preferences files and values are plain C and are tested on the host

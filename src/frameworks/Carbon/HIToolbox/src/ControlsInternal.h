@@ -76,9 +76,25 @@ void _HIWindowSetBackgroundBrush(WindowRef window, SInt16 brush);
 // The mouse grab of the Window Manager ends: its mouse up was taken by a tracking loop
 void _HIWindowReleaseMouseGrab(void);
 
+// The owner of the text of a static or edit text control: the Dialog Manager keeps the text of its items as the
+// handle of the item (a program reads and resizes it), so the control asks the owner for its text and selection and
+// tells it of the changes. The strings are MacRoman text; copyText returns a reference the caller releases.
+typedef struct HIControlTextOwner {
+	CFStringRef (*copyText)(ControlRef control, void* refCon);
+	OSStatus (*setText)(ControlRef control, CFStringRef text, void* refCon);
+	OSStatus (*getSelection)(ControlRef control, SInt16* start, SInt16* end, void* refCon);
+	OSStatus (*setSelection)(ControlRef control, SInt16 start, SInt16 end, void* refCon);
+} HIControlTextOwner;
+void _HIControlSetTextOwner(ControlRef control, const HIControlTextOwner* owner, void* refCon);
+
 // The root control that the window keeps for the Control Manager
 ControlRef _HIWindowGetRootControl(WindowRef window);
 void _HIWindowSetRootControl(WindowRef window, ControlRef root);
+
+#ifndef __LP64__
+// Makes a control of the Data Browser's class in the window (DataBrowser.c installs its handlers on it)
+OSStatus _HIControlsCreateDataBrowser(WindowRef window, const Rect* boundsRect, ControlRef* outControl);
+#endif
 
 // Makes a menu from the description of a nib menu (IBCarbonRuntime.c)
 OSStatus _HICreateMenuFromNibDescription(CFDictionaryRef description, MenuRef* outMenu);

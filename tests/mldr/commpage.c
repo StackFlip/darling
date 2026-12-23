@@ -4,6 +4,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -131,11 +132,14 @@ static int protections(uintptr_t unused)
 		return 10;
 	if (*(volatile uint16_t*) _COMM_PAGE_VERSION != _COMM_PAGE_THIS_VERSION)
 		return 11;
-#if defined(__x86_64__)
 	// the CPU count: a field of the capabilities, which the byte at _COMM_PAGE_NCPUS is part of
 	if ((*(volatile uint32_t*) _COMM_PAGE_CPU_CAPABILITIES & kNumCPUs) == 0 || *(volatile uint8_t*) _COMM_PAGE_NCPUS == 0)
 		return 15;
-#endif
+	const long configured = sysconf(_SC_NPROCESSORS_CONF);
+	const uint8_t expected = configured > UINT8_MAX ? UINT8_MAX : configured;
+	if (*(volatile uint8_t*) _COMM_PAGE_NCPUS != expected || *(volatile uint8_t*) _COMM_PAGE_PHYSICAL_CPUS != expected ||
+			*(volatile uint8_t*) _COMM_PAGE_LOGICAL_CPUS != expected)
+		return 17;
 
 	perms_at(base, p);
 	if (strcmp(p, "r--p") != 0)
@@ -146,6 +150,29 @@ static int protections(uintptr_t unused)
 	if (!write_faults((volatile uint8_t*) base))
 		return 14;
 	return 0;
+}
+
+static int restrict_to_one_cpu(uintptr_t is64)
+{
+	cpu_set_t allowed;
+	if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+		return SKIP_STATUS;
+
+	int cpu;
+	for (cpu = 0; cpu < CPU_SETSIZE && !CPU_ISSET(cpu, &allowed); ++cpu)
+		;
+	if (cpu == CPU_SETSIZE)
+		return SKIP_STATUS;
+
+	CPU_ZERO(&allowed);
+	CPU_SET(cpu, &allowed);
+	if (sched_setaffinity(0, sizeof(allowed), &allowed) != 0)
+		return SKIP_STATUS;
+
+	commpage_setup(is64);
+	uintptr_t base = commpage_address(is64);
+	uintptr_t offset = _COMM_PAGE_ACTIVE_CPUS - _COMM_PAGE_START_ADDRESS;
+	return *(const uint8_t*)(base + offset) == 1 ? 0 : 1;
 }
 
 // x86 guests of the emulator backend on a host of another architecture (commpage.c).
@@ -225,6 +252,19 @@ int main(void)
 	}
 	munmap(probe, length);
 
+	int affinity = in_child(restrict_to_one_cpu, is64);
+	if (affinity == SKIP_STATUS)
+		printf("SKIP: execution affinity cannot be changed in this process\n");
+	else
+		check(affinity == 0, "active CPUs reflects a single-CPU affinity mask");
+#if defined(__x86_64__)
+	if (affinity != SKIP_STATUS)
+		check(in_child(restrict_to_one_cpu, false) == 0, "i386 commpage reports one active CPU");
+#endif
+
+	check(commpage_cpu_count(256) == 255 && commpage_cpu_count(4096) == 255 && commpage_cpu_count(255) == 255
+		&& commpage_cpu_count(1) == 1 && commpage_cpu_count(0) == 1 && commpage_cpu_count(-1) == 1,
+		"a CPU count stays within its byte");
 	check(in_child(protections, 0) == 0, "free range: filled in, every page r--p, writes fault");
 	check(in_child(occupied, base) == 1, "a mapping at the start of the range is not replaced");
 	check(in_child(occupied, base + length - 4096) == 1, "a mapping at the end of the range is not replaced");

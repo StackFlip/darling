@@ -19,6 +19,7 @@
 
 
 #include <CommonPanels/CommonPanels.h>
+#include <CarbonCore/MixedModeCallable.h>
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -398,6 +399,27 @@ OSErr NPickColor(NColorPickerInfo* theColorInfo)
 	return noErr;
 }
 
+// PickColor() is NPickColor() for the record with profile handles. The panel takes and gives colors in RGB.
+OSErr PickColor(ColorPickerInfo* theColorInfo)
+{
+	NColorPickerInfo info;
+	OSErr err;
+
+	if (theColorInfo == NULL)
+		return paramErr;
+	memset(&info, 0, sizeof(info));
+	info.theColor.color = theColorInfo->theColor.color;
+	info.flags = theColorInfo->flags;
+	info.placeWhere = theColorInfo->placeWhere;
+	info.dialogOrigin = theColorInfo->dialogOrigin;
+	memcpy(info.prompt, theColorInfo->prompt, sizeof(info.prompt));
+	err = NPickColor(&info);
+	theColorInfo->newColorChosen = info.newColorChosen;
+	if (err == noErr && info.newColorChosen)
+		theColorInfo->theColor.color = info.theColor.color;
+	return err;
+}
+
 Boolean GetColor(Point where, ConstStr255Param prompt, const RGBColor* inColor, RGBColor* outColor)
 {
 	NColorPickerInfo info;
@@ -420,7 +442,6 @@ Boolean GetColor(Point where, ConstStr255Param prompt, const RGBColor* inColor, 
 
 #undef NewNColorChangedUPP
 #undef DisposeNColorChangedUPP
-#undef InvokeNColorChangedUPP
 NColorChangedUPP NewNColorChangedUPP(NColorChangedProcPtr userRoutine)
 {
     return userRoutine;
@@ -432,6 +453,6 @@ void DisposeNColorChangedUPP(NColorChangedUPP userUPP)
 
 void InvokeNColorChangedUPP(SRefCon userData, NPMColor* newColor, NColorChangedUPP userUPP)
 {
-    (*userUPP)(userData, newColor);
+    (*_MixedModeCallableProc(userUPP))(userData, newColor);
 }
 #endif

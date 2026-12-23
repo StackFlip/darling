@@ -18,6 +18,19 @@
 */
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <QuickLook/QuickLook.h>
 
 const CFStringRef kQLThumbnailOptionIconModeKey = CFSTR("IconMode");
 const CFStringRef kQLThumbnailOptionScaleFactorKey = CFSTR("QLThumbnailOptionScaleFactor");
+
+/* Values observed via black-box macOS 26.1 arm64 probe (X54). */
+const CFStringRef QLSeamlessOpeningDisplayStateScreenFrameKey = CFSTR("DisplayStateScreenFrame");
+const CFStringRef QLSeamlessOpeningDisplayStateScrollKey = CFSTR("DisplayStateScroll");
+
+// Values read back from the exported constants on macOS 10.14.4.
+const CFStringRef kQLPreviewPropertyAttachmentDataKey = CFSTR("AttachmentData");
+const CFStringRef kQLPreviewPropertyAttachmentsKey = CFSTR("Attachments");
+const CFStringRef kQLPreviewPropertyHeightKey = CFSTR("Height");
+const CFStringRef kQLPreviewPropertyMIMETypeKey = CFSTR("MimeType");
+const CFStringRef kQLPreviewPropertyTextEncodingNameKey = CFSTR("TextEncoding");
+const CFStringRef kQLPreviewPropertyWidthKey = CFSTR("Width");

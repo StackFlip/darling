@@ -1,0 +1,36 @@
+#ifndef _HISERVICES_AXTEXTATTRIBUTEDSTRING_H_
+#define _HISERVICES_AXTEXTATTRIBUTEDSTRING_H_
+
+#include <CoreFoundation/CoreFoundation.h>
+
+CF_EXTERN_C_BEGIN
+
+extern CFStringRef kAXFontFamilyKey;
+extern CFStringRef kAXFontNameKey;
+extern CFStringRef kAXFontSizeKey;
+extern CFStringRef kAXFontTextAttribute;
+extern CFStringRef kAXForegroundColorTextAttribute;
+extern CFStringRef kAXLinkTextAttribute;
+extern CFStringRef kAXUnderlineTextAttribute;
+
+extern CFStringRef kAXAttachmentTextAttribute;
+extern CFStringRef kAXAutocorrectedTextAttribute;
+extern CFStringRef kAXBackgroundColorTextAttribute;
+extern CFStringRef kAXForegoundColorTextAttribute;
+extern CFStringRef kAXListItemIndexTextAttribute;
+extern CFStringRef kAXListItemLevelTextAttribute;
+extern CFStringRef kAXListItemPrefixTextAttribute;
+extern CFStringRef kAXMarkedMisspelledTextAttribute;
+extern CFStringRef kAXMisspelledTextAttribute;
+extern CFStringRef kAXNaturalLanguageTextAttribute;
+extern CFStringRef kAXReplacementStringTextAttribute;
+extern CFStringRef kAXShadowTextAttribute;
+extern CFStringRef kAXStrikethroughColorTextAttribute;
+extern CFStringRef kAXStrikethroughTextAttribute;
+extern CFStringRef kAXSuperscriptTextAttribute;
+extern CFStringRef kAXUnderlineColorTextAttribute;
+extern CFStringRef kAXVisibleNameKey;
+
+CF_EXTERN_C_END
+
+#endif

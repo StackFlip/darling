@@ -524,6 +524,20 @@ struct SndDoubleBufferHeader {
 typedef struct SndDoubleBufferHeader SndDoubleBufferHeader;
 typedef SndDoubleBufferHeader* SndDoubleBufferHeaderPtr;
 
+// The header of Sound Manager 3.0 and later for a dbhCompressionID of fixedCompression (or variableCompression)
+struct SndDoubleBufferHeader2 {
+	short dbhNumChannels;
+	short dbhSampleSize;
+	short dbhCompressionID;
+	short dbhPacketSize;
+	UnsignedFixed dbhSampleRate;
+	SndDoubleBufferPtr dbhBufferPtr[2];
+	SndDoubleBackUPP dbhDoubleBack;
+	OSType dbhFormat;
+};
+typedef struct SndDoubleBufferHeader2 SndDoubleBufferHeader2;
+typedef SndDoubleBufferHeader2* SndDoubleBufferHeader2Ptr;
+
 struct SndCommand {
 	unsigned short cmd;
 	short param1;
@@ -851,6 +865,9 @@ NumVersion SndSoundManagerVersion(void);
 OSErr SndManagerStatus(short theLength, SMStatusPtr theStatus);
 void SndGetSysBeepState(short* sysBeepState);
 OSErr SndSetSysBeepState(short sysBeepState);
+// The speaker volume of the Sound Driver's interface, 0 (softest) to 7 (loudest) (Inside Macintosh volume II, the Sound Driver)
+void GetSoundVol(short* level);
+void SetSoundVol(short level);
 OSErr GetSysBeepVolume(long* level);
 OSErr SetSysBeepVolume(long level);
 OSErr GetDefaultOutputVolume(long* level);
@@ -862,10 +879,27 @@ OSErr SoundManagerSetInfo(OSType selector, const void* infoPtr);
 OSErr SndGetInfo(SndChannelPtr chan, OSType selector, void* infoPtr);
 OSErr SndSetInfo(SndChannelPtr chan, OSType selector, const void* infoPtr);
 OSErr SndPlay(SndChannelPtr chan, SndListHandle sndHandle, Boolean async);
+
+// Play from disk (Inside Macintosh: Sound, "Playing From Disk")
+typedef void (*FilePlayCompletionProcPtr)(SndChannelPtr chan);
+typedef FilePlayCompletionProcPtr FilePlayCompletionUPP;
+FilePlayCompletionUPP NewFilePlayCompletionUPP(FilePlayCompletionProcPtr userRoutine);
+void DisposeFilePlayCompletionUPP(FilePlayCompletionUPP userUPP);
+void InvokeFilePlayCompletionUPP(SndChannelPtr chan, FilePlayCompletionUPP userUPP);
+OSErr SndStartFilePlay(SndChannelPtr chan, short fRefNum, short resNum, long bufferSize, void* theBuffer, AudioSelectionPtr theSelection, FilePlayCompletionUPP theCompletion, Boolean async);
+OSErr SndPauseFilePlay(SndChannelPtr chan);
+OSErr SndStopFilePlay(SndChannelPtr chan, Boolean quietNow);
+OSErr SndControl(short id, SndCommand* cmd);
+OSErr SndAddModifier(SndChannelPtr chan, void* modifier, short id, long init);
 OSErr GetSoundHeaderOffset(SndListHandle sndHandle, long* offset);
 // Expansion of MACE 3:1 and 6:1 packets to 8-bit offset binary samples (cnt packets of the chosen channel give cnt * 6 bytes);
 // the 128-byte state blocks are zeroed to start, may be NULL and inState may equal outState.
 void Exp1to3(const void* inBuffer, void* outBuffer, unsigned long cnt, const void* inState, void* outState, unsigned long numChannels, unsigned long whichChannel);
+// Compression of 8-bit offset binary samples to MACE 3:1 and 6:1 packets (cnt samples of the chosen channel). The host has no MACE encoder:
+// these leave the output and the state blocks untouched, so that a program that imports them loads and a program that compresses gets no data
+// (see SoundCompression.cpp).
+void Comp3to1(const void* inBuffer, void* outBuffer, unsigned long cnt, const void* inState, void* outState, unsigned long numChannels, unsigned long whichChannel);
+void Comp6to1(const void* inBuffer, void* outBuffer, unsigned long cnt, const void* inState, void* outState, unsigned long numChannels, unsigned long whichChannel);
 void Exp1to6(const void* inBuffer, void* outBuffer, unsigned long cnt, const void* inState, void* outState, unsigned long numChannels, unsigned long whichChannel);
 OSErr GetCompressionInfo(short compressionID, OSType format, short numChannels, short sampleSize, CompressionInfoPtr cp);
 OSErr GetCompressionName(OSType compressionType, Str255 compressionName);

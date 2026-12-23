@@ -31,6 +31,7 @@
 #include "HIToolboxPrivate.h"
 #include <CarbonCore/MacErrors.h>
 #include <AE/AE.h>
+#include <AE/AEPrivate.h>
 #include <HIServices/Processes.h>
 #include <unistd.h>
 
@@ -129,6 +130,11 @@ OSStatus QuitEventLoop(EventLoopRef inEventLoop)
 	atomic_store(&inEventLoop->quitRequested, true);
 	_HIWakeEventLoop(inEventLoop);
 	return noErr;
+}
+
+void _HIClearEventLoopQuit(void)
+{
+	atomic_store(&_HIEventLoopForCurrentThread()->quitRequested, false);
 }
 
 // Event poll functions
@@ -355,7 +361,7 @@ void QuitApplicationEventLoop(void)
 // application that handles it receives (Carbon Event Manager documentation: "the standard application
 // event handler calls the default Quit Apple event handler"). The default handler ends the application
 // event loop.
-void _HIQuitApplication(void)
+OSStatus _HISendQuitAppleEvent(Boolean fromOutside)
 {
 	AEDesc target;
 	AppleEvent event;
@@ -369,10 +375,20 @@ void _HIQuitApplication(void)
 	}
 	if (status == noErr)
 	{
-		status = AESendMessage(&event, NULL, kAENoReply, kAEDefaultTimeout);
+		// A request from outside (the window system's close button) reaches the program the way the quit event of the
+		// Finder does: through its event loop. The own quit command runs the handler at once, as AESendMessage does.
+		if (fromOutside)
+			status = _AEReceiveEvent(&event);
+		else
+			status = AESendMessage(&event, NULL, kAENoReply, kAEDefaultTimeout);
 		AEDisposeDesc(&event);
 	}
-	if (status != noErr)
+	return status;
+}
+
+void _HIQuitApplication(void)
+{
+	if (_HISendQuitAppleEvent(false) != noErr)
 		QuitApplicationEventLoop();
 }
 
@@ -511,6 +527,11 @@ void RunApplicationEventLoop(void)
 {
 	atomic_fetch_add(&g_applicationLoopsRunning, 1);
 	atomic_store(&g_applicationQuitRequested, false);
+	// QUIRK: a quit requested before the loop started (QuitApplicationEventLoop() or QuitEventLoop()) does not end it,
+	// although a RunCurrentEventLoop() or ReceiveNextEvent() call made instead would report it. Not documented.
+	// Evidence: black-box observation on Mac OS X 10.14.4 (i386) (tier 2).
+	// Test: tests/src/carbon_event_loop_quit.c
+	_HIClearEventLoopQuit();
 
 	while (!atomic_load(&g_applicationQuitRequested))
 	{

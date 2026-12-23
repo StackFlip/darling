@@ -21,6 +21,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <LaunchServices/LaunchServices.h>
 #include <CarbonCore/MacErrors.h>
 #include "LSHostOpen.h"
+#include "LSClassic.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #import <Foundation/Foundation.h>
 #import "LSDatabase.h"
 #include <pthread.h>
+
+// UTType.m: the type-based package check, and whether CoreFoundation was given it to answer kCFURLIsPackageKey.
+__attribute__((visibility("hidden"))) extern Boolean _LSDirectoryIsPackage(CFURLRef url);
+__attribute__((visibility("hidden"))) extern BOOL _LSPackageProviderInstalled;
 
 #define LS_DATABASE_PATH @"/private/var/db/launchservices.db"
 
@@ -220,6 +225,35 @@ CFArrayRef LSCopyApplicationURLsForBundleIdentifier(CFStringRef inBundleIdentifi
 	} LS_END_DATABASE;
 
 	return retval;
+}
+
+// All the applications Launch Services knows about, as file URLs of their bundles, in a new array the caller releases;
+// an array without elements when it knows none. Private: a bridge to Objective-C calls it with the array's address.
+// QUIRK: the function has a private name and no public documentation. Evidence: black-box observation on macOS 26.7.3
+// (tier 2): it fills in a retained array of file URLs, most of them for .app bundles.
+// Test: tests/src/launchservices_copy_all_application_urls.c
+void _LSCopyAllApplicationURLs(CFArrayRef *outURLs)
+{
+	if (outURLs == NULL)
+		return;
+	NSMutableArray* urls = [[NSMutableArray alloc] init];
+	LSDatabaseRef dq = getDatabaseQueue();
+
+	if (dq != nil)
+	{
+		LS_IN_DATABASE(dq, db) {
+			FMResultSet* rs = [db executeQuery:@"select distinct path from bundle where package_type='APPL'"];
+			while ([rs next])
+			{
+				NSString* path = [rs stringForColumn:@"path"];
+				if (path != nil && bundleIsPresent(path))
+					[urls addObject: [NSURL fileURLWithPath: path isDirectory: YES]];
+			}
+			[rs close];
+		} LS_END_DATABASE;
+	}
+
+	*outURLs = (CFArrayRef) urls;
 }
 
 static NSString* appendRole(NSString* str, NSString* role)
@@ -433,6 +467,8 @@ static NSString* copyApplicationForDirectoryType(NSString* type, LSRolesMask inR
 	return found;
 }
 
+static CFURLRef copyChosenApplicationForContentType(CFStringRef inContentType, LSRolesMask inRole);
+
 OSStatus LSGetApplicationForURL(CFURLRef inURL, LSRolesMask inRoleMask, FSRef *outAppRef, CFURLRef *outAppURL)
 {
 	/* Web and mail links are opened by the host desktop, not by an application
@@ -515,6 +551,24 @@ OSStatus LSGetApplicationForURL(CFURLRef inURL, LSRolesMask inRoleMask, FSRef *o
 		}
 		if (UTTypeConformsTo((CFStringRef) type, kUTTypeFolder))
 			return kLSApplicationNotFoundErr;
+	}
+
+	// The application the user chose for the file's type (LSSetDefaultRoleHandlerForContentType, which Finder's Get
+	// Info sets) comes before the ones the applications declare
+	NSString* fileType = nil;
+	if ([url isFileURL] && !typedDirectory && [url getResourceValue: &fileType forKey: NSURLTypeIdentifierKey error: NULL] && fileType != nil)
+	{
+		CFURLRef chosen = copyChosenApplicationForContentType((CFStringRef) fileType, inRoleMask);
+		if (chosen != NULL)
+		{
+			if (outAppRef)
+				CFURLGetFSRef(chosen, (struct FSRef*) outAppRef);
+			if (outAppURL)
+				*outAppURL = chosen;
+			else
+				CFRelease(chosen);
+			return noErr;
+		}
 	}
 
 	NSString* extension = [url pathExtension];
@@ -801,6 +855,35 @@ static CFStringRef copyDeclaredRoleHandler(CFStringRef inContentType, LSRolesMas
 		}
 		[rs close];
 	} LS_END_DATABASE;
+	return found;
+}
+
+// The application of the handler the user chose for the type (not the one an application declares), if it is still
+// there: nil if none was chosen
+static CFURLRef copyChosenApplicationForContentType(CFStringRef inContentType, LSRolesMask inRole)
+{
+	CFStringRef roleKeys[5];
+	CFIndex count = roleKeysForMask(inRole, roleKeys);
+	roleKeys[count++] = kLSHandlerRoleAllKey;
+
+	CFStringRef handler = copyUserHandler(kLSHandlerContentTypeKey, inContentType, roleKeys, count);
+	if (handler == NULL)
+		return NULL;
+
+	CFArrayRef applications = LSCopyApplicationURLsForBundleIdentifier(handler, NULL);
+	CFURLRef found = NULL;
+	for (CFIndex i = 0; applications != NULL && i < CFArrayGetCount(applications) && found == NULL; i++)
+	{
+		CFURLRef candidate = CFArrayGetValueAtIndex(applications, i);
+		char path[PATH_MAX];
+
+		// Registrations of bundles that were removed stay in the database; skip them
+		if (CFURLGetFileSystemRepresentation(candidate, true, (UInt8 *) path, sizeof(path)) && access(path, F_OK) == 0)
+			found = (CFURLRef) CFRetain(candidate);
+	}
+	if (applications != NULL)
+		CFRelease(applications);
+	CFRelease(handler);
 	return found;
 }
 
@@ -1292,6 +1375,8 @@ OSStatus LSCopyItemInfoForURL(CFURLRef inURL, LSRequestedInfo inWhichInfo, LSIte
 			CFTypeRef package = NULL;
 			if ((outItemInfo->flags & kLSItemInfoIsSymlink) == 0 && CFURLCopyResourcePropertyForKey(inURL, kCFURLIsPackageKey, &package, NULL) && package && CFGetTypeID(package) == CFBooleanGetTypeID() && CFBooleanGetValue(package))
 				outItemInfo->flags |= kLSItemInfoIsPackage;
+			else if (!_LSPackageProviderInstalled && (outItemInfo->flags & kLSItemInfoIsSymlink) == 0 && _LSDirectoryIsPackage(inURL))
+				outItemInfo->flags |= kLSItemInfoIsPackage;
 			if (package)
 				CFRelease(package);
 			if (extension && CFEqual(extension, CFSTR("app")))
@@ -1300,6 +1385,9 @@ OSStatus LSCopyItemInfoForURL(CFURLRef inURL, LSRequestedInfo inWhichInfo, LSIte
 		else
 		{
 			outItemInfo->flags |= kLSItemInfoIsPlainFile;
+			// A single-file application of the classic system (Finder type 'APPL').
+			if (_LSIsClassicApplicationURL(inURL))
+				outItemInfo->flags |= kLSItemInfoIsApplication | kLSItemInfoIsClassicApp;
 		}
 		const char *slash = strrchr((const char *) path, '/');
 		if ((slash ? slash[1] : path[0]) == '.')

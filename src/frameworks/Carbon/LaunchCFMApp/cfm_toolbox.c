@@ -36,16 +36,18 @@ static const char *carbon(const struct cfm_bridge_env *env, const char *routine,
 const char *const cfm_toolbox_carbon_names[] = {
 	"EnableMenuItem", "DisableMenuItem", "CheckMenuItem", "CountMenuItems",
 	"GetWindowFromPort", "GetWindowPort", "InvalWindowRect", "ValidWindowRect", "CopyWindowTitleAsCFString",
-	"CFStringGetPascalString", "CFRelease", "DrawDialog", "SetControlData", "PBGetFCBInfoSync", "TextWidth",
+	"CFStringGetPascalString", "CFRelease", "DrawDialog", "SetControlFontStyle", "PBGetFCBInfoSync", "TextWidth",
 	"GetCurrentScrap", "GetScrapFlavorSize", "GetScrapFlavorData", "PutScrapFlavor", "ClearCurrentScrap",
 	"SetHandleSize", "MemError", "TickCount",
 	"InitOpenTransportInContext", "CloseOpenTransportInContext", "OTAllocMemInContext", "OTOpenEndpointInContext", "OTCloseProvider",
-	"SndSoundManagerVersion", "SPBVersion",
+	"SndSoundManagerVersion", "SPBVersion", "TextOrder", "CloseDialog",
+	"GetMCInfo", "SetMCInfo", "DisposeMCInfo",
 	/* the classic-only calls of cfm_classic_calls.c (the classic layer, Classic/classic_toolbox.c, runs them) */
-	"HGetVol", "HSetVol", "FSMakeFSSpec", "FSpOpenDF", "FSpDelete", "FSpGetFInfo", "FSpSetFInfo", "NewPtrClear", "LMSetMemErr", "Gestalt",
+	"HGetVol", "HSetVol", "FSMakeFSSpec", "FSpOpenDF", "FSpDelete", "FSpCreate", "GetMBarHeight", "GetMainDevice", "FSpGetFInfo", "FSpSetFInfo", "FSpRename", "FSpSetFLock", "FSpRstFLock", "NewPtrClear", "NewHandleClear", "LMSetMemErr", "Gestalt",
 	"FrontWindow", "GetNextWindow", "IsWindowVisible", "GetPortBounds", "RectRgn", "SetPortVisibleRegion", "NewRgn", "DisposeRgn",
 	"GetWindowPortBounds", "GetWindowBounds", "CopyRgn", "OffsetRgn", "InvalWindowRgn", "GetQDGlobalsScreenBits", "NewGWorld",
 	"_HIWindowCalcVis", "_HIWindowCalcVisBehind", "_HIWindowPaintOne", "_HIWindowPaintBehind",
+	"GetNextEvent", "EventAvail", "DeviceLoop", "_HIClassicOSEvent", "HideMenuBar", "ShowMenuBar", "PBHOpenSync",
 };
 _Static_assert(sizeof cfm_toolbox_carbon_names / sizeof cfm_toolbox_carbon_names[0] == CFM_TOOLBOX_CARBON_COUNT,
 	"CFM_TOOLBOX_CARBON_COUNT is the number of names");
@@ -96,15 +98,16 @@ static const char *scratch_block(const struct cfm_bridge_env *env, const char *r
 
 /* ---- Sound Manager: results that are structures ---- */
 
-/* A NumVersion is four bytes. A classic caller (the PEF calling convention of Mac OS 9) gets a result of four bytes or fewer in r3,
-   but Darling's Carbon is Mach-O code, which returns every structure in memory at the address its caller passes in r3 (Mac OS X
-   ABI Function Call Guide, "Returning Results": composite values are placed at the location pointed to by GPR3). The routine
-   gives Carbon a block of guest memory for the result and returns its four bytes in r3, as the version word: major revision
-   (BCD), minor and bug fix revisions (a nibble each), stage, and non-release revision, from the first byte on. */
-static const char *version_result(const struct cfm_bridge_env *env, const char *routine, uint32_t *result)
+/* A NumVersion is four bytes, a structure: a PowerPC caller passes the address of the place for the result in r3 and reads the four bytes there
+   (Mac OS Runtime Architectures, "Function Results": a structure result is placed in memory at the address the caller passes in r3, which is
+   what the Mac OS X ABI Function Call Guide says too), and the routine returns that address. Darling's Carbon is Mach-O code with the same
+   convention, so it is given a block of guest memory of its own, and the four bytes it left are copied to the caller's place (the major revision
+   (BCD), minor and bug fix revisions (a nibble each), stage, and non-release revision, from the first byte on). The caller's pointer may not be
+   guest memory (a program that takes the result as a long in r3 passes none): then the bytes are only returned in r3, as before. */
+static const char *version_result(const struct cfm_bridge_env *env, const char *routine, const uint32_t *args, uint32_t *result)
 {
 	uint32_t block_address, ignored;
-	uint8_t *block;
+	uint8_t *block, *place;
 	uint32_t a[CFM_INVOKE_ARGS];
 	const char *m = scratch_block(env, routine, 4, &block_address, &block);
 
@@ -113,23 +116,84 @@ static const char *version_result(const struct cfm_bridge_env *env, const char *
 	memset(a, 0, sizeof a);
 	a[0] = block_address;
 	m = carbon(env, routine, routine, a, &ignored);
-	if (m == NULL)
+	if (m != NULL)
+		return m;
+	place = args[0] != 0 && env->guest != NULL ? env->guest(env->ctx, args[0], 4) : NULL;
+	if (place != NULL) {
+		memcpy(place, block, 4);
+		*result = args[0];
+	} else {
 		*result = get32(block);
-	return m;
+	}
+	return NULL;
 }
 
 /* SndSoundManagerVersion(): the version of the Sound Manager */
 CFM_TOOLBOX_ROUTINE(cfm_tb_snd_sound_manager_version)
 {
-	(void)args;
-	return version_result(env, "SndSoundManagerVersion", result);
+	return version_result(env, "SndSoundManagerVersion", args, result);
 }
 
 /* SPBVersion(): the version of the Sound Input Manager */
 CFM_TOOLBOX_ROUTINE(cfm_tb_spb_version)
 {
-	(void)args;
-	return version_result(env, "SPBVersion", result);
+	return version_result(env, "SPBVersion", args, result);
+}
+
+/* ---- International Utilities: the string comparisons, which the interfaces of the classic Toolbox carry as library code ---- */
+
+/* The order of two Pascal strings (-1, 0 or 1) by Darling's CarbonCore TextOrder, which orders Mac Roman text by the script system's rules, with
+   script 0 and language 0 whatever itl2 handle the caller names (GUESS IU7 and IU8). A string that is not in guest memory refuses the call, as in the other routines here. */
+static const char *pascal_order(const struct cfm_bridge_env *env, const char *routine, const uint32_t *args, int16_t *order)
+{
+	const uint8_t *a = args[0] != 0 && env->guest != NULL ? env->guest(env->ctx, args[0], 1) : NULL;
+	const uint8_t *b = args[1] != 0 && env->guest != NULL ? env->guest(env->ctx, args[1], 1) : NULL;
+	uint32_t call[CFM_INVOKE_ARGS] = { args[0] + 1, args[1] + 1 }, r3;
+	const char *m;
+
+	if (a == NULL || b == NULL)
+		return refusal(routine, "a string is not in guest memory", "");
+	call[2] = a[0];
+	call[3] = b[0];
+	if ((m = carbon(env, routine, "TextOrder", call, &r3)) != NULL)
+		return m;
+	*order = (int16_t)r3;
+	return NULL;
+}
+
+/* IUCompString(aStr, bStr) and IUCompPString(aStr, bStr, itl2Handle): -1, 0 or 1 as aStr sorts before, with, or after bStr */
+CFM_TOOLBOX_ROUTINE(cfm_tb_iu_comp_string)
+{
+	int16_t order = 0;
+	const char *m = pascal_order(env, "IUCompString", args, &order);
+
+	if (m == NULL)
+		*result = (uint32_t)(int32_t)order;
+	return m;
+}
+
+/* IUEqualString(aStr, bStr) and IUEqualPString(aStr, bStr, itl2Handle): 0 if the strings are equal in that order and 1 if they are not (GUESS IU8) */
+CFM_TOOLBOX_ROUTINE(cfm_tb_iu_equal_string)
+{
+	int16_t order = 0;
+	const char *m = pascal_order(env, "IUEqualString", args, &order);
+
+	if (m == NULL)
+		*result = order != 0;
+	return m;
+}
+
+/* ---- Dialog Manager ---- */
+
+/* CloseDialog(theDialog): removes a dialog and its data structures but leaves the program's storage and item list to the program (Macintosh
+   Toolbox Essentials, "Dialog Manager"). Darling's CloseDialog (HIToolbox, Dialogs.c) does that: DisposeDialog would free the item list. */
+CFM_TOOLBOX_ROUTINE(cfm_tb_close_dialog)
+{
+	uint32_t a[CFM_INVOKE_ARGS] = { args[0] };
+	uint32_t ignored;
+
+	(void)result;
+	return carbon(env, "CloseDialog", "CloseDialog", a, &ignored);
 }
 
 /* ---- Menu Manager ---- */
@@ -180,16 +244,35 @@ CFM_TOOLBOX_ROUTINE(cfm_tb_count_mitems)
 	return m;
 }
 
-/* GetMCInfo(): the Menu Manager's copy of the menu color table, or NIL "if the copy fails" (Inside Macintosh:
-   Macintosh Toolbox Essentials, Menu Manager). Darling's menus take their colors from the Appearance Manager and keep
-   no table, which the Carbon Menu Manager reference also says of these calls (GetMCInfo, SetMCInfo and DisposeMCInfo no
-   longer have an effect), so there is nothing to copy: NIL. SetMCInfo and DisposeMCInfo of such a handle or of
-   NIL then have nothing to do (GUESS T7). */
+/* GetMCInfo(), SetMCInfo(menuCTbl) and DisposeMCInfo(menuCTbl): the menu color information table of Darling's Menu
+   Manager (Inside Macintosh: Macintosh Toolbox Essentials, Menu Manager). The handles are Darling's, and the records in
+   them are in the byte order of the program. */
+static const char *menu_color_call(const struct cfm_bridge_env *env, const uint32_t *args, const char *name, uint32_t *r3)
+{
+	uint32_t a[CFM_INVOKE_ARGS] = { args[0] };
+
+	return carbon(env, name, name, a, r3);
+}
+
 CFM_TOOLBOX_ROUTINE(cfm_tb_get_mcinfo)
 {
-	(void)env; (void)args;
-	*result = 0;
-	return NULL;
+	return menu_color_call(env, args, "GetMCInfo", result);
+}
+
+CFM_TOOLBOX_ROUTINE(cfm_tb_set_mcinfo)
+{
+	uint32_t ignored;
+
+	(void)result;
+	return menu_color_call(env, args, "SetMCInfo", &ignored);
+}
+
+CFM_TOOLBOX_ROUTINE(cfm_tb_dispose_mcinfo)
+{
+	uint32_t ignored;
+
+	(void)result;
+	return menu_color_call(env, args, "DisposeMCInfo", &ignored);
 }
 
 /* ---- Window Manager ---- */
@@ -287,15 +370,13 @@ CFM_TOOLBOX_ROUTINE(cfm_tb_update_dialog)
 	return carbon(env, "UpdateDialog", "DrawDialog", a, &ignored);
 }
 
-/* SetControlFontStyle(control, style): SetControlData of the whole control with the font style tag and the 24 bytes of
-   the ControlFontStyleRec, as the Appearance Manager's call became (GUESS T20). The OSErr is the short of the status. */
-enum { CONTROL_ENTIRE = 0, CONTROL_FONT_STYLE_TAG = 0x666F6E74u /* 'font' */, CONTROL_FONT_STYLE_SIZE = 24 };
-
+/* SetControlFontStyle(control, style): Darling's own, which takes the guest's ControlFontStyleRec as it is (GUESS
+   T20). The OSErr is the short of the status. */
 CFM_TOOLBOX_ROUTINE(cfm_tb_set_control_font_style)
 {
-	uint32_t a[CFM_INVOKE_ARGS] = { args[0], CONTROL_ENTIRE, CONTROL_FONT_STYLE_TAG, CONTROL_FONT_STYLE_SIZE, args[1] };
+	uint32_t a[CFM_INVOKE_ARGS] = { args[0], args[1] };
 	uint32_t status;
-	const char *m = carbon(env, "SetControlFontStyle", "SetControlData", a, &status);
+	const char *m = carbon(env, "SetControlFontStyle", "SetControlFontStyle", a, &status);
 
 	if (m == NULL)
 		*result = (uint32_t)(int32_t)(int16_t)low16(status);
@@ -438,6 +519,16 @@ CFM_TOOLBOX_ROUTINE(cfm_tb_get_cur_ap_name)
 	(void)args;
 	return host_address("LMGetCurApName", tb ? tb->application_name : NULL, tb ? tb->ctx : NULL,
 		"application name", result);
+}
+
+/* LMGetFinderName(): a pointer to FinderName, the pascal string with the name of the Finder (Inside Macintosh: Files / Processes name the
+   global, a Str15 that holds "Finder" until a program changes it), which the host keeps. */
+CFM_TOOLBOX_ROUTINE(cfm_tb_get_finder_name)
+{
+	const struct cfm_toolbox_source *tb = env->tb;
+
+	(void)args;
+	return host_address("LMGetFinderName", tb ? tb->finder_name : NULL, tb ? tb->ctx : NULL, "name of the Finder", result);
 }
 
 /* GetDefFontSize(): "the value of the global variable SysFontSize unless that value is 0, in which case 12"
@@ -608,6 +699,24 @@ CFM_TOOLBOX_ROUTINE(cfm_tb_system_edit)
 }
 
 enum { TICKS_PER_SECOND = 60, NANOSECONDS = 1000000000 };
+
+/* PPostEvent(eventCode, eventMsg, qEl): PostEvent that also gives the queue element it made (Inside Macintosh: Macintosh Toolbox Essentials,
+   "Event Manager"). Darling's queue has no element a program can reach, so qEl gets an element of its own: a change made to it has no effect. */
+CFM_TOOLBOX_ROUTINE(cfm_tb_ppost_event)
+{
+	static uint8_t element[22] __attribute__((aligned(4)));
+	uint32_t a[CFM_INVOKE_ARGS] = { args[0], args[1] };
+	uint8_t *q_el = NULL;
+	const char *m;
+
+	if (args[2] != 0 && env->guest != NULL && (q_el = env->guest(env->ctx, args[2], 4)) == NULL)
+		return refusal("PPostEvent", "qEl does not point into guest memory", "");
+	if ((m = carbon(env, "PPostEvent", "PostEvent", a, result)) != NULL)
+		return m;
+	if (q_el != NULL)
+		put32(q_el, (uint32_t)(uintptr_t)element);
+	return NULL;
+}
 
 /* Delay(numTicks, *finalTicks): waits numTicks ticks, a tick being 1/60 second, and stores TickCount in *finalTicks
    (Inside Macintosh: Operating System Utilities). A NIL finalTicks is not written (GUESS T17). */

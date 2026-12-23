@@ -22,6 +22,8 @@ add_framework(HIToolbox
 		src/HIShortcuts.c
 		src/Events.cpp
 		src/ClassicEvents.c
+		src/HelpManager.c
+		src/CursorDevices.c
 		src/ListManager.c
 		src/ScrapManager.c
 		src/CarbonEventsCore.c
@@ -41,8 +43,10 @@ add_framework(HIToolbox
 		src/IBCarbonNib.c
 		src/IBCarbonWindows.c
 		src/Controls.c
+		src/DataBrowser.c
 		src/Dialogs.c
 		src/TextEdit.c
+		src/MacTextEditor.c
 		src/Menus.c
 		src/MenusClassic.c
 		src/MenusFonts.c
@@ -53,6 +57,7 @@ add_framework(HIToolbox
 		src/WindowsLowLevel.c
 		src/DragManager.c
 		src/HITheme.c
+		src/AppearanceClassic.c
 		src/constants.c
 
 	DEPENDENCIES
@@ -60,6 +65,7 @@ add_framework(HIToolbox
 		Foundation
 		CoreGraphics
 		CoreText
+		ATS
 		HIServices
 		CoreServices
 		QD
@@ -77,11 +83,11 @@ if (DARLING_PPC)
 	set(cg_ppc_mirror "${CMAKE_BINARY_DIR}/src/external/cocotron/CoreGraphics/ppc-mirror/coregraphics")
 	set(o2_ppc_mirror "${CMAKE_BINARY_DIR}/src/external/cocotron/Onyx2D/ppc-mirror/onyx2d")
 	set(hit_ppc_sources "")
-	foreach (source IN ITEMS HIShortcuts.c ClassicEvents.c ListManager.c ScrapManager.c CarbonEventsCore.c
+	foreach (source IN ITEMS HIShortcuts.c ClassicEvents.c HelpManager.c CursorDevices.c ListManager.c ScrapManager.c CarbonEventsCore.c
 			CarbonEventQueue.c CarbonEventLoop.c CarbonEventStream.c CarbonEvents.c CarbonEventTargets.c
 			CarbonApplicationEvents.c MacWindows.c ClassicScreen.c ClassicText.c TextInputSources.c TextServices.c IBCarbonRuntime.c IBCarbonNib.c
-			IBCarbonWindows.c Controls.c Dialogs.c TextEdit.c Menus.c MenusClassic.c MenusFonts.c MenuTracking.m
-			MouseTracking.c NotificationManager.c LowMemToolbox.c WindowsLowLevel.c DragManager.c HITheme.c constants.c)
+			IBCarbonWindows.c Controls.c DataBrowser.c Dialogs.c TextEdit.c MacTextEditor.c Menus.c MenusClassic.c MenusFonts.c MenuTracking.m
+			MouseTracking.c NotificationManager.c LowMemToolbox.c WindowsLowLevel.c DragManager.c HITheme.c AppearanceClassic.c constants.c)
 		list(APPEND hit_ppc_sources "${hit_ppc_mirror}/${source}")
 	endforeach ()
 	darling_ppc_mirror(hitoolbox_ppc_mirror_target "${CMAKE_CURRENT_SOURCE_DIR}/src" "${hit_ppc_mirror}"
@@ -105,7 +111,7 @@ if (DARLING_PPC)
 		COMPATIBILITY_VERSION ${DYLIB_COMPAT_VERSION}
 		CURRENT_VERSION ${DYLIB_CURRENT_VERSION}
 		LIBRARIES system objc cxx CoreFoundation Foundation CoreGraphics CoreText HIServices CarbonCore LaunchServices AE
-			QD OpenGL
+			ATS QD OpenGL
 		STATIC_LIBGCC)
 	add_dependencies(HIToolbox_ppc hitoolbox_ppc_mirror_target cf_ppc_mirror foundation_ppc_mirror_target
 		coregraphics_ppc_mirror_target onyx2d_ppc_mirror_target)

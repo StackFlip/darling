@@ -17,14 +17,14 @@ that is part of this repository itself and not under the GNU GPL 3.0 is listed h
   with the licence texts and `src/fonts/HelveticaNeue-NOTICE.txt` under
   `usr/share/licenses/darling-helvetica-neue`.
 
-## Adwaita icon theme, `src/Finder/Finder.iconset` and `src/DiskImageMounter/DiskImageMounter.iconset`
+## Adwaita icon theme, `src/Finder/Finder.iconset`, `src/DiskImageMounter/DiskImageMounter.iconset` and `src/ArchiveUtility/ArchiveUtility.iconset`
 
 - Copyright the GNOME Project, <https://www.gnome.org>.
 - Source: adwaita-icon-theme 51.0, <https://gitlab.gnome.org/GNOME/adwaita-icon-theme>; the icons
-  `places/folder` (Finder) and `devices/drive-removable-media` (DiskImageMounter), rendered with
-  `rsvg-convert` at each size of the iconset.
+  `places/folder` (Finder), `devices/drive-removable-media` (DiskImageMounter) and
+  `mimetypes/package-x-generic` (Archive Utility), rendered with `rsvg-convert` at each size of the iconset.
 - Licence: GNU LGPL version 3, or Creative Commons Attribution-Share Alike 3.0 United States
-  (`src/Finder/COPYING.Adwaita`, `src/DiskImageMounter/COPYING.Adwaita`).
+  (`src/Finder/COPYING.Adwaita`, `src/DiskImageMounter/COPYING.Adwaita`, `src/ArchiveUtility/COPYING.Adwaita`).
 - Use: the build makes each application's `.icns` from its iconset, installed in the application
   bundle in the prefix. The same images are installed on the host in the hicolor icon theme as
   `org.darlinghq.Darling.Finder.png` and `org.darlinghq.Darling.DiskImageMounter.png`.
@@ -180,6 +180,28 @@ is Darling's own sources built for ppc.
   > TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   > SOFTWARE.
 
+## Workgroup callback ABI, `src/external/libpthread/private/pthread/workgroup_private.h`
+
+- Source: <https://github.com/apple-oss-distributions/libpthread>, commit
+  `42d026df5b07825070f60134b980a1ec2552dfee`, `private/pthread/workgroup_private.h`.
+- Copyright (c) 2021 Apple Inc. Apple Public Source License 2.0. The original source notice is retained.
+## Swift NaturalLanguage overlay, `src/external/swift` (submodule)
+
+`overlays/NaturalLanguage/NLLanguageRecognizer.swift`, `NLTagger.swift` and `NLTokenizer.swift`
+adapt the corresponding files from [Swift 5.2.2](https://github.com/swiftlang/swift/tree/d66af16429153d81a8f5791a6da9d9b3d4b61bc7/stdlib/public/Darwin/NaturalLanguage),
+commit `d66af16429153d81a8f5791a6da9d9b3d4b61bc7`. Copyright (c) 2014–2018 Apple Inc. and the Swift project authors.
+The original file headers and Apache License 2.0 with Runtime Library Exception are retained in the Swift submodule.
+
+## Swift System, `src/external/swift-system` (submodule)
+
+- Source: <https://github.com/apple/swift-system>, tag `1.4.0`, commit
+  `c8a44d836fe7913603e246acab7c528c2e780168`.
+- Copyright (c) Apple Inc. and the Swift System project authors. Apache License 2.0 with Runtime Library
+  Exception (`LICENSE.txt`).
+- Built as `/usr/lib/swift/libswiftSystem.dylib`. The build adapts the Mach import in a copy of
+  `MachPort.swift`. The source checkout retains its original notices and the build installs
+  `LICENSE.txt` under `share/licenses/darling-swift-system`.
+
 ## SwiftUI sources, `src/external/OpenSwiftUI` and its companions (submodules)
 
 Not part of this repository's own files; listed here because `SwiftUI.framework` is built from them
@@ -195,10 +217,25 @@ organisation: `main` is the upstream history, `master` is upstream plus Darling'
   `swift-6.3.3-RELEASE`, unmodified; Apache License 2.0 with the Runtime Library Exception
   (`LICENSE.txt`).
 
+## libheif, host dependency of ImageIO
+
+- Upstream: [libheif](https://github.com/strukturag/libheif), copyright Struktur AG and Dirk Farin.
+- Licence: GNU LGPL version 3, as described in [libheif's COPYING](https://github.com/strukturag/libheif/blob/v1.23.7/COPYING).
+- Use: the optional native ImageIO decoder dynamically links to the host distribution's libheif. The codec plugins in that installation determine which formats are available. The host package supplies the library and its notices.
+
+## SANE, optional host dependency of TWAIN.framework
+
+- Upstream: [SANE Project](https://sane-project.gitlab.io/website/).
+- Licence: `libsane` is GPL version 2 or later with the SANE exception; the API header `sane.h` is in the public domain.
+- Use: the scanner data source of TWAIN.framework loads the host distribution's `libsane.so.1` at run time through `libdarling-sane.so`. Its declarations of the interface were written from the SANE standard. Nothing of SANE is built into or shipped with Darling.
+
 ## Dynarmic (optional ARM64 emulator backend)
 
 - Source: <https://github.com/darlinghq/dynarmic>, commit
-  `12eb5eb1653063a36177d2c76057b15e1a677d51`, pinned in `src/external/dynarmic`.
+  `c67ac6f4017c57b5c92beb63ac1bfdd32a15cb30`, which contains commit
+  `e3ab5d90af011e68dbe6bcca78b95a80d6e8b35c` of
+  <https://github.com/x86sim/dynarmic>. `src/external/dynarmic` pins a branch
+  that adds our own changes to it.
 - Dynarmic license: 0BSD. Copyright (C) 2017 merryhime <git@mary.rs>. Individual
   copyright notices and license terms are in Dynarmic's source tree.
 - The x86-64 build uses Boost headers (Boost Software License 1.0), fmt (MIT),
@@ -206,3 +243,43 @@ organisation: `main` is the upstream history, `master` is upstream plus Darling'
   (MIT). Darling uses the system fmt package. The Dynarmic repository pins
   the bundled versions of the other dependencies, and each
   dependency carries its own license and copyright notices.
+
+## unar, lsar and XADMaster, `src/external/unar` (submodule)
+
+- Source: <https://github.com/MacPaw/unar> (XADMaster and UniversalDetector, `darlinghq/darling-unar` is a
+  fork with a CMake build for Darling). Copyright MacPaw Inc. and Dag Agren.
+- Licence: GNU LGPL version 2.1 or later, compatible with the GPL 3. The parts it bundles that carry licences
+  of their own, all of them built: libxad (LGPL 2.1 or later); Brian Gladman's AES code (BSD-style); Alexander
+  Peslyak's MD5 (public domain); Aaron D. Gifford's SHA-2 and HMAC (BSD 3-clause); Igor Pavlov's LZMA decoder
+  (public domain); WavPack (BSD, Conifer Software and David Bryant); the PMArc -pm1- handle (ISC, Simon Howard);
+  the Mozilla character set detector inside UniversalDetector (MPL 1.1, GPL 2 or later, or LGPL 2.1 or later).
+- Not built, for lack of a licence statement: `XADMaster/Crypto/des.c` (replaced by a small adapter on
+  CommonCrypto's DES) and `XADMaster/StuffItXEnglishDictionary.c` (the dictionary of the StuffIt X "English"
+  method, which therefore fails with an error). `src/external/unar/DARLING-NOTES.md` lists all of this.
+- Use: `/usr/bin/unar` and `/usr/bin/lsar` in the prefix, and `XADMaster.framework` as a private framework.
+
+
+## Quesa, `src/external/Quesa` (submodule)
+
+- Source: <https://github.com/jwwalker/Quesa>, the open-source implementation of the QuickDraw 3D API by Dair Grant,
+  James W. Walker and others (`darlinghq/Quesa` is a fork with a `darling` branch that starts at the upstream
+  commit d0b54800, 2019-09-24, the last one with the Mac OS (Carbon) platform layer and an OpenGL 2 renderer).
+  Copyright 1999-2019 Quesa Developers.
+- Licence: BSD 3-clause (`src/external/Quesa/LICENSE`); the copyright notice of every Quesa source file is kept.
+- Use: `src/frameworks/Quesa` builds its core, 3DMF file format code, renderers and Mac OS platform layer as the
+  32-bit PowerPC library `/System/Library/Frameworks/Quesa.framework`, which PowerPC programs that import the
+  QuickDraw 3D library are bound to (`DARLING_PPC` only). The GLU tessellation sources of Mesa, the samples and
+  the other platforms in the Quesa repository are not built.
+
+## FluidSynth, `src/external/fluidsynth`
+
+- Copyright 2003-2026 Peter Hanappe and others.
+- Source: <https://github.com/FluidSynth/fluidsynth> release 2.6.4, mirrored unmodified at
+  <https://github.com/darlinghq/fluidsynth>.
+- Licence: GNU Lesser General Public License version 2.1 or later (`src/external/fluidsynth/LICENSE`).
+- Use: built by `src/CoreAudio/FluidSynth` into a separate dynamic library,
+  `/usr/lib/darling/libfluidsynth.dylib`, which the DLSSynth music device of the CoreAudio component
+  links; it can be replaced by another build of FluidSynth 2.
+- Its submodule `gcem` (<https://github.com/kthohr/gcem>, Apache License 2.0), a header-only library,
+  is compiled into it.
+

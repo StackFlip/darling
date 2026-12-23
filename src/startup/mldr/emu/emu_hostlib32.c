@@ -26,6 +26,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include "emu_guest_alloc32.h"
 #include "emu_hostobj32.h"
 #include "emu_lowheap32.h"
+#include "emu_x11_layout.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
@@ -648,6 +649,23 @@ static uint32_t field_count(const struct emu_hl_library* lib, const struct emu_h
 {
 	if (f->ann == EMU_HL_FA_COUNT_CONST)
 		return f->count;
+	if (f->ann == EMU_HL_FA_COUNT_PRODUCT) {
+		uint64_t product = 1;
+		for (int part = 0; part < 2; part++) {
+			const uint32_t index = part ? f->count >> 16 : f->count & 0xFFFF;
+			if (index >= st->count)
+				return 1;
+			const struct emu_hl_field* nf = &lib->fields[st->first + index];
+			const struct emu_hl_type* nt = ty(lib, nf->type);
+			if (nt->kind != EMU_HL_SINT && nt->kind != EMU_HL_UINT)
+				return 1;
+			const int64_t n = load_int_abi(abi, base + nf->offset_bits[abi] / 8, nt->size[abi], nt->kind == EMU_HL_SINT);
+			product *= n < 0 ? 0 : (uint64_t)n;
+			if (product > (1 << 24))
+				return 1 << 24;
+		}
+		return (uint32_t)product;
+	}
 	if (f->ann != EMU_HL_FA_COUNT_FIELD || f->count >= st->count)
 		return 1;
 	const struct emu_hl_field* nf = &lib->fields[st->first + f->count];
@@ -1158,6 +1176,21 @@ static void* g2h_ptr(struct conv* c, uint16_t ptr_type, uint32_t gv, uint32_t co
 		keep);
 }
 
+// The shadow kind a described pointee type stands for, EMU_SHADOW_NONE for any other type
+static enum emu_shadow_kind shadow_kind_of(const struct emu_hl_library* lib, uint16_t pointee)
+{
+	const char* n = ty(lib, pointee)->name;
+	if (n == NULL)
+		return EMU_SHADOW_NONE;
+	if (strcmp(n, "struct _XDisplay") == 0)
+		return EMU_SHADOW_X11_DISPLAY;
+	if (strcmp(n, "Screen") == 0)
+		return EMU_SHADOW_X11_SCREEN;
+	if (strcmp(n, "Visual") == 0)
+		return EMU_SHADOW_X11_VISUAL;
+	return EMU_SHADOW_NONE;
+}
+
 static void* g2h_ptr_to(struct conv* c, uint16_t pointee, bool readonly, uint32_t gv, uint32_t count, bool keep)
 {
 	if (gv == 0 || c->err)
@@ -1178,6 +1211,11 @@ static void* g2h_ptr_to(struct conv* c, uint16_t pointee, bool readonly, uint32_
 		}
 		return (void*)(uintptr_t)gv;
 	}
+	// a guest shadow of a host object (the Display, Screen and Visual of the XOpenDisplay thunk) is that object
+	const enum emu_shadow_kind shadow = shadow_kind_of(lib, pointee);
+	void* object;
+	if (shadow != EMU_SHADOW_NONE && emu_arena32_shadow_get(gv, shadow, &object, NULL))
+		return object;
 	if (pt->kind == EMU_HL_OPAQUE) {
 		const struct twin* t = find_containing(gv, false);
 		if (t != NULL && t->handle && t->guest == gv)
@@ -1873,8 +1911,7 @@ int emu_hostlib32_call(const struct emu_hl_library* lib, uint16_t fn_type, const
 	    emu_copy_from_guest(words, (const void*)(uintptr_t)arg_base, nwords * 4) != 0))
 		return -EFAULT;
 
-	uint64_t gp[8] = { 0 }, fp[8] = { 0 }, stack[EMU_DLSYM32_MAX_ARGS];
-	size_t ngp = 0, nfp = 0, nstack = 0;
+	struct emu_host_call call = {0};
 	struct conv c = { .lib = lib, .name = name };
 
 	pthread_once(&g_hook_once, register_hook);
@@ -1962,10 +1999,7 @@ int emu_hostlib32_call(const struct emu_hl_library* lib, uint16_t fn_type, const
 			v = 0;
 			conv_fail(&c, "cannot pass", t->name);
 		}
-		if (is_fp)
-			*(nfp < EMU_HOST_FP_ARG_REGS ? &fp[nfp++] : &stack[nstack++]) = v;
-		else
-			*(ngp < EMU_HOST_GP_ARG_REGS ? &gp[ngp++] : &stack[nstack++]) = v;
+		emu_host_call_add(&call, is_fp, v);
 	}
 	if (c.err) {
 		finish(&c);
@@ -1974,7 +2008,16 @@ int emu_hostlib32_call(const struct emu_hl_library* lib, uint16_t fn_type, const
 	}
 	unlock();
 
-	const struct emu_aapcs64_ret ret = emu_host_invoke(fn, gp, fp, stack, nstack);
+	const struct emu_aapcs64_ret ret = emu_host_call_run(&call, fn);
+
+	// the call advanced the host Display (its request counter): bring the guest's shadow of it up to date
+	for (uint32_t i = 0; i < f->count; i++) {
+		const struct emu_hl_type* t = ty(lib, lib->params[f->first + i]);
+		void* host;
+		if (t->kind == EMU_HL_POINTER && shadow_kind_of(lib, t->ref) == EMU_SHADOW_X11_DISPLAY &&
+		    emu_arena32_shadow_get(words[at[i]], EMU_SHADOW_X11_DISPLAY, &host, NULL))
+			(void)emu_x11_display_refresh(host, (void*)(uintptr_t)words[at[i]]);
+	}
 
 	lock();
 	// out arguments that received a pointer to an array: its length

@@ -406,6 +406,29 @@ int main(void)
 		CHECK("StripAddress gives the address back, all of it", call_cup(v, 0x31, p, 0) == 0x12345678u && !run_stopped());
 	}
 
+	/* The processor-cache traps ("Inside Macintosh: Memory", Manipulating the Processor Caches): _HWPriv (0xA198) with a cache selector in D0
+	   gives D0 = 0, and _FlushCodeCache (0xA0BD) leaves the registers; the engine has no cache to flush. (Other selectors:
+	   tests/m68k-classic/check_trapcall_cache.c.) */
+	{
+		uint32_t flush = WORDS16(code + 0x620, 0x7001 /* moveq #1,d0: FlushInstructionCache */, 0xA198, 0x4E75),
+			range = WORDS16(code + 0x630,
+				0x7009,                      /* moveq #9,d0             FlushCodeCacheRange */
+				0x207C, 0x0000, 0x1000,      /* movea.l #$1000,a0 */
+				0x227C, 0x0000, 0x0200,      /* movea.l #$200,a1 */
+				0xA198, 0x4E75),
+			swap = WORDS16(code + 0x650, 0x7002 /* moveq #2,d0: SwapDataCache */, 0x7201 /* moveq #1,d1 */, 0xA198, 0x4E75),
+			whole = WORDS16(code + 0x660, 0x7005 /* moveq #5,d0 */, 0xA0BD, 0x4E75);
+
+		v = new_descriptor(flush, PI_C | PI_RESULT(3), CFM_ISA_M68K);
+		CHECK("FlushInstructionCache through _HWPriv succeeds", call_cup(v, 0x31, p, 0) == 0 && !run_stopped());
+		v = new_descriptor(range, PI_C | PI_RESULT(3), CFM_ISA_M68K);
+		CHECK("and so does FlushCodeCacheRange", call_cup(v, 0x31, p, 0) == 0 && !run_stopped());
+		v = new_descriptor(swap, PI_C | PI_RESULT(3), CFM_ISA_M68K);
+		CHECK("SwapDataCache says the cache was off", call_cup(v, 0x31, p, 0) == 0 && !run_stopped());
+		v = new_descriptor(whole, PI_C | PI_RESULT(3), CFM_ISA_M68K);
+		CHECK("_FlushCodeCache leaves D0 as it was", call_cup(v, 0x31, p, 0) == 5 && !run_stopped());
+	}
+
 	/* the A5 world of 68K code: A5 is not zero, and CurrentA5 (0x904) is the same */
 	{
 		uint32_t a5 = WORDS16(code + 0x580,
@@ -505,6 +528,32 @@ int main(void)
 		v = new_descriptor(viappc, PI_PASCAL | PI_RESULT(2) | PI_PARAM(1, 3) | PI_PARAM(2, 2), CFM_ISA_M68K);
 		p[0] = f; p[1] = 14;
 		CHECK("a Pascal callback takes its word from the stack and returns a word", call_cup(v, 0x2E0, p, 2) == 43 && !run_stopped());
+	}
+
+	/* 5b. a RoutineDescriptor record that 68K code calls (the A-line word 0xAAFE at its address): a fat one with two records, a PowerPC one
+	   (the routine at an absolute address, doubles) and a 68K one whose procDescriptor is relative (flag kProcDescriptorIsRelative: an offset
+	   from the descriptor, as the fat definition resources of a program make it), which a 68K caller takes (triples). callppc gives f(v) + 1 */
+	{
+		uint32_t triple = WORDS16(code + 0x6C0,
+			0x202F, 0x0004,  /* move.l 4(a7),d0 */
+			0x2200,          /* move.l d0,d1 */
+			0xD080,          /* add.l d0,d0 */
+			0xD081,          /* add.l d1,d0 */
+			0x4E75);
+		uint32_t rd = code + 0x700, words[13] = {
+			0xAAFE0700u, 0, 0,                                         /* trap word, version 7, flags, reserved, selector info, one record less than 2 */
+			PI_C | PI_RESULT(3) | PI_PARAM(1, 3), 0x00010000u, 0, 0, 0, /* a PowerPC record (ISA 1, flags 0) */
+			PI_C | PI_RESULT(3) | PI_PARAM(1, 3), 0x00000001u, 0, 0, 0  /* a 68K record (ISA 0), relative */
+		};
+
+		words[2] = 1;                                 /* routineCount: 2 records */
+		words[5] = ppc_routine(code + 0x6E0, (const uint32_t[]){ 0x5463083Cu /* slwi r3,r3,1 */, 0x4E800020u }, 2);
+		words[10] = triple - rd;
+		put_words32(rd, words, 13);
+		v = new_descriptor(callppc, PI_C | PI_RESULT(3) | PI_PARAM(1, 3) | PI_PARAM(2, 3), CFM_ISA_M68K);
+		p[0] = rd; p[1] = 21;
+		CHECK("a descriptor record that 68K code calls runs its 68K record, a relative procDescriptor an offset from the record",
+			call_cup(v, 0x3F1, p, 2) == 64 && !run_stopped());
 	}
 
 	/* 6. nested calls: PowerPC -> 68K (callppc) -> PowerPC (nest) -> 68K (add2) and back. nest(v) = CallUniversalProc(add2, 0x3F1, v, 100) */

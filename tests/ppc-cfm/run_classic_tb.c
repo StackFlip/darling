@@ -29,6 +29,10 @@
 
 static int checks, failures, mutate_skip_lock, mutate_zone_swap, mutate_trap_same, mutate_skip_wd;
 
+/* What fake_call saw of a guest routine that a call ran: the parameter it got, and ioResult of the parameter block at that moment */
+static uint32_t guest_routine_arg;
+static int guest_routine_runs, guest_routine_io_result;
+
 #define FK_GUEST(address, length) pefrun_host(address)
 #define SCRATCH_AT 0x30080000u
 #define SCRATCH_SIZE 0x400u
@@ -121,11 +125,21 @@ static uint32_t fake_call(void *ctx, uint32_t code, const uint32_t args[CFM_INVO
 		g_carbon(NULL, carbon_names[(code - CODE_BASE) / 16], args, &r3);
 		return r3;
 	}
+	guest_routine_runs++;
+	guest_routine_arg = args[0];
+	if (args[0] >= 0x1000 && pefrun_host(args[0] + 16) != NULL)
+		guest_routine_io_result = (int16_t)classic_get16(pefrun_host(args[0] + 16));
 	return pefrun_invoke(ctx, code, args);
 }
 
-static const struct cfm_toolbox_source tb_source = { NULL, fake_carbon_find, fake_scratch_block, fake_zone, NULL, fake_sys_zone,
-	fake_trap_area, fake_timer };
+static const struct cfm_toolbox_source tb_source = {
+	.carbon = fake_carbon_find,
+	.scratch = fake_scratch_block,
+	.application_zone = fake_zone,
+	.system_zone = fake_sys_zone,
+	.trap_area = fake_trap_area,
+	.vbl_timer = fake_timer,
+};
 
 static void fake_reset(void)
 {
@@ -140,6 +154,9 @@ static void fake_reset(void)
 	next_rgn = 0x7000;
 	memerr_set = 0;
 	timer_state = 0;
+	guest_routine_runs = 0;
+	guest_routine_arg = 0;
+	guest_routine_io_result = 0;
 	files[0].present = files[1].present = 1;
 	memcpy(files[0].finfo, "TEXTxxxx\0\0\0\0\0\0\0\0", 16);
 	for (i = 0; i < sizeof traps / sizeof traps[0]; i++)
@@ -346,6 +363,33 @@ static void scenario_files(void)
 	CHECK("SetVol by the volume's name, volume 0", res(15) == 0);
 }
 
+static void fill_flag_files(uint8_t *data)
+{
+	fill_files(data);
+	put_str(data, 80, "Renamed");
+}
+
+/* Rename, SetFLock and RstFLock run FSpRename, FSpSetFLock and FSpRstFLock, which a host binds at start only if
+   cfm_toolbox_carbon_names has them (the fake has no other name than that list's) */
+static void scenario_file_flags(void)
+{
+	static const struct fs_call c[] = {
+		{ "OpenWD", { IMM((int16_t)BOOT), IMM(100), IMM(0x54455854), PTR(32) } },              /* 0 */
+		{ "SetFLock", { PTR(0), LD16(32) } },                                                  /* 1 */
+		{ "RstFLock", { PTR(0), LD16(32) } },                                                  /* 2 */
+		{ "SetFLock", { PTR(16), LD16(32) } },                                                 /* 3: fnfErr */
+		{ "SetFLock", { PTR(0), LD16(32) } },                                                  /* 4 */
+		{ "Rename", { PTR(0), LD16(32), PTR(80) } },                                           /* 5 */
+	};
+
+	if (!ran_or_report("file flags", RUN(c, fill_flag_files, NULL, -1)))
+		return;
+	CHECK("SetFLock and RstFLock of a file in the working directory are noErr", res(1) == 0 && res(2) == 0);
+	CHECK("a file that is not there is fnfErr", res(3) == OSERR(-43));
+	CHECK("SetFLock after RstFLock locks the file again", res(4) == 0 && files[0].locked == 1);
+	CHECK("Rename gives the file its new name", res(5) == 0 && strcmp(files[0].name, "Renamed") == 0);
+}
+
 /* PBGetWDInfoSync, PBDeleteSync and PBControlSync: parameter blocks the application fills */
 enum { PB_WD = 0, PB_DEL = 128, PB_CTL1 = 192, PB_CTL2 = 224, PB_WD0 = 256, PB_NAME = 400, PB_ROOT = 200 };
 
@@ -399,8 +443,12 @@ static void scenario_pb(void)
 
 /* ---- Device Manager, Standard File, MIDI Manager ---- */
 
+enum { PB_DRV = 432, PB_ASYNC = 512 };
+
 static void fill_misc(uint8_t *data)
 {
+	classic_put16(data + FS_USER_AT + PB_DRV + 24, 0x7777);
+	classic_put16(data + FS_USER_AT + PB_ASYNC + 24, (uint16_t)-5);
 	put_str(data, 0, ".Sound");
 	put_str(data, 16, "Sound");
 	classic_put16(data + FS_USER_AT + 32, 0x7777);
@@ -408,6 +456,13 @@ static void fill_misc(uint8_t *data)
 	put_str(data, 56, "Draft");
 	memset(data + FS_USER_AT + 96, 0xEE, 80);
 	memset(data + FS_USER_AT + 176, 0xEE, 80);
+}
+
+static void fix_misc(uint32_t t)
+{
+	uint8_t *d = pefrun_host(t + FS_USER_AT);
+
+	classic_put32(d + PB_DRV + 18, t + FS_USER_AT);  /* ".Sound" */
 }
 
 static void scenario_misc(void)
@@ -429,12 +484,17 @@ static void scenario_misc(void)
 		{ "SysEnvirons", { IMM(0), PTR(396) } },                                                /* 13 */
 		{ "SysEnvirons", { IMM(-1), PTR(396) } },                                               /* 14 */
 		{ "SysEnvirons", { IMM(2), IMM(0) } },                                                  /* 15 */
+		{ "PBOpenSync", { PTR(PB_DRV) } },                                                      /* 16: a driver that is not there */
+		{ "PBControlAsync", { PTR(PB_ASYNC) } },                                                /* 17: an empty unit, no completion */
 	};
 
-	if (!ran_or_report("device, Standard File, MIDI and SysEnvirons", RUN(c, fill_misc, NULL, -1)))
+	if (!ran_or_report("device, Standard File, MIDI and SysEnvirons", RUN(c, fill_misc, fix_misc, -1)))
 		return;
 	CHECK("OpenDriver of a driver that is not there is dInstErr and leaves the reference number alone", res(0) == OSERR(-26) && u16(32) == 0x7777);
 	CHECK("a name with no period is paramErr", res(1) == OSERR(-50));
+	CHECK("PBOpenSync of a driver that is not there is dInstErr in ioResult too and leaves ioRefNum alone", res(16) == OSERR(-26)
+		&& u16(PB_DRV + 16) == 0xFFE6 && u16(PB_DRV + 24) == 0x7777);
+	CHECK("PBControlAsync on an empty unit is unitEmptyErr in ioResult too", res(17) == OSERR(-22) && u16(PB_ASYNC + 16) == 0xFFEA);
 	CHECK("CloseDriver of a unit that is empty is unitEmptyErr, of a number that is no unit's badUnitErr", res(2) == OSERR(-22) && res(3) == OSERR(-21));
 	CHECK("SFGetFile and SFPutFile zero the whole 74 bytes of the reply, the user cancelled, and write no more", out[96] == 0 && u16(96 + 72) == 0
 		&& out[96 + 74] == 0xEE && out[176] == 0 && out[176 + 73] == 0 && out[176 + 74] == 0xEE);
@@ -446,6 +506,59 @@ static void scenario_misc(void)
 	CHECK("SysEnvirons(1) the version 1 record, SysEnvirons(3) the version 2 record and envVersTooBig", res(11) == 0 && u16(332) == 1 && res(12) == OSERR(-5502)
 		&& u16(364) == 2);
 	CHECK("SysEnvirons(0) and (-1) are envBadVers, SysEnvirons(2, NIL) paramErr", res(13) == OSERR(-5501) && res(14) == OSERR(-5501) && res(15) == OSERR(-50));
+}
+
+/* PBControlAsync with a completion routine (ioCompletion, offset 12 of the parameter block): the routine, here NewPtrSysClear (a NewPtrClear of the block's address in Carbon), runs before
+   the call returns, with the parameter block as its parameter and ioResult already set (Inside Macintosh: Devices, "Completion
+   Routines"). One block holds the transition vector itself and one a static routine descriptor of it, the two forms of a
+   ProcPtr that a PowerPC application passes. */
+enum { PB_CMPL_VECTOR = 600, PB_CMPL_DESCRIPTOR = 680, CMPL_DESCRIPTOR = 760, CMPL_SLOT = FS_SLOTS_AT + 4 };
+
+static void fill_async(uint8_t *data)
+{
+	uint8_t *d = data + FS_USER_AT + CMPL_DESCRIPTOR;
+
+	classic_put16(data + FS_USER_AT + PB_CMPL_VECTOR + 24, (uint16_t)-5);
+	classic_put16(data + FS_USER_AT + PB_CMPL_VECTOR + 16, 1);
+	classic_put16(data + FS_USER_AT + PB_CMPL_DESCRIPTOR + 24, 3);
+	classic_put16(data + FS_USER_AT + PB_CMPL_DESCRIPTOR + 16, 1);
+	memset(d, 0, 32);
+	classic_put16(d, 0xAAFE);      /* goMixedModeTrap */
+	d[2] = 7;                      /* version */
+	d[17] = 1;                     /* the routine record's ISA: PowerPC */
+}
+
+static void fix_async(uint32_t t)
+{
+	uint8_t *d = pefrun_host(t + FS_USER_AT);
+	uint32_t vector = pefrun_be32(pefrun_host(t + CMPL_SLOT));  /* the second import's slot: NewPtrSysClear's transition vector */
+
+	classic_put32(d + CMPL_DESCRIPTOR + 20, vector);
+	classic_put32(d + PB_CMPL_VECTOR + 12, vector);
+	classic_put32(d + PB_CMPL_DESCRIPTOR + 12, t + FS_USER_AT + CMPL_DESCRIPTOR);
+}
+
+static void scenario_pb_async(void)
+{
+	static const struct fs_call one[] = {
+		{ "PBControlAsync", { PTR(PB_CMPL_VECTOR) } },                                          /* 0: an empty unit */
+		{ "NewPtrSysClear", { IMM(8) } },                                                          /* 1: a call after it */
+	};
+	static const struct fs_call two[] = {
+		{ "PBControlAsync", { PTR(PB_CMPL_DESCRIPTOR) } },                                      /* 0: a number that is no unit's */
+		{ "NewPtrSysClear", { IMM(8) } },
+	};
+
+	if (ran_or_report("completion routine", RUN(one, fill_async, fix_async, -1))) {
+		CHECK("PBControlAsync runs the completion routine once, before it returns, with the parameter block", res(0) == OSERR(-22)
+			&& guest_routine_runs == 1 && guest_routine_arg == toc + FS_USER_AT + PB_CMPL_VECTOR && ncalls == 2
+			&& called(0, "NewPtrClear") && calls[0].args[0] == toc + FS_USER_AT + PB_CMPL_VECTOR && calls[1].args[0] == 8);
+		CHECK("ioResult of the block is set when the completion routine runs", guest_routine_io_result == -22
+			&& u16(PB_CMPL_VECTOR + 16) == 0xFFEA);
+	}
+	if (ran_or_report("completion routine descriptor", RUN(two, fill_async, fix_async, -1)))
+		CHECK("a completion routine given as a routine descriptor runs the same way", res(0) == OSERR(-21) && guest_routine_runs == 1
+			&& guest_routine_arg == toc + FS_USER_AT + PB_CMPL_DESCRIPTOR && guest_routine_io_result == -21);
 }
 
 /* ---- Trap Manager ---- */
@@ -473,6 +586,7 @@ static void scenario_traps(void)
 		{ "GetOSTrapAddress", { IMM(0x65) } },                                                  /* 17: 0x5678 */
 		{ "GetToolTrapAddress", { IMM(0xA9C8) } },                                              /* 18 */
 		{ "NGetTrapAddress", { IMM(0xA9C8), IMM(0) } },                                         /* 19: the OS table's slot 0xC8, untouched */
+		{ "GetToolboxTrapAddress", { IMM(0xA89F) } },                                           /* 20: the Carbon-era name of GetToolTrapAddress */
 	};
 
 	if (!ran_or_report("trap manager", RUN(c, NULL, NULL, -1)))
@@ -487,6 +601,7 @@ static void scenario_traps(void)
 	CHECK("and a call through the table runs the PowerPC routine", res(13) == 12);
 	CHECK("SetOSTrapAddress and NSetTrapAddress patch the OS table", res(15) == 0x1234 && res(17) == 0x5678);
 	CHECK("the OS table's slot of the same number is not the Toolbox table's", res(19) == res(0) && res(18) == res(12));
+	CHECK("GetToolboxTrapAddress is GetToolTrapAddress", res(20) == res(0));
 }
 
 /* CallUniversalProc of what is not a descriptor of ours, or of a trap that no routine here serves, is reported and ends the run */
@@ -533,6 +648,10 @@ static void scenario_vbl(void)
 		{ "VInstall", { IMM(0) } },                                                             /* 2: paramErr */
 		{ "VRemove", { PTR(0) } },                                                              /* 3 */
 		{ "VRemove", { PTR(0) } },                                                              /* 4: qErr */
+		{ "SlotVInstall", { PTR(0), IMM(9) } },                                                 /* 5 */
+		{ "SlotVInstall", { PTR(32), IMM(9) } },                                                /* 6: vTypErr */
+		{ "SlotVRemove", { PTR(0), IMM(9) } },                                                  /* 7 */
+		{ "SlotVRemove", { PTR(0), IMM(9) } },                                                  /* 8: qErr */
 	};
 
 	if (!ran_or_report("vertical retrace", RUN(c, fill_vbl, NULL, -1)))
@@ -540,6 +659,8 @@ static void scenario_vbl(void)
 	CHECK("VInstall of a VBL task is noErr, of another queue element vTypErr, of NIL paramErr", res(0) == 0 && res(1) == OSERR(-2) && res(2) == OSERR(-50));
 	CHECK("VRemove takes it out, a second VRemove is qErr, and the 60 Hz timer ran from the first install to the removal", res(3) == 0 && res(4) == OSERR(-1)
 		&& timer_state == 2 && classic_get32(lowmem + 0x162) == 0 && classic_get32(lowmem + 0x166) == 0);
+	CHECK("SlotVInstall and SlotVRemove work on the same queue whatever the slot: a VBL task in, vTypErr for another element, out, then qErr",
+		res(5) == 0 && res(6) == OSERR(-2) && res(7) == 0 && res(8) == OSERR(-1));
 }
 
 /* ---- Window Manager ---- */
@@ -575,8 +696,8 @@ static void scenario_windows(void)
 
 static const char *const new_names[] = { "PBDeleteSync", "PBGetWDInfoSync", "PBControlSync", "OpenWD", "CloseWD", "GetVol", "SetVol", "GetFInfo",
 	"SetFInfo", "FSOpen", "FSDelete", "LMGetCurDirStore", "LMGetSFSaveDisk", "SFGetFile", "SFPutFile", "NewPtrSysClear", "LockMemory",
-	"UnlockMemory", "GetZone", "SetZone", "SystemZone", "OpenDriver", "CloseDriver", "VInstall", "VRemove", "NGetTrapAddress",
-	"GetToolTrapAddress", "SetToolTrapAddress", "SysEnvirons", "LMGetROM85", "CalcVis", "CalcVisBehind", "PaintOne", "PaintBehind",
+	"UnlockMemory", "GetZone", "SetZone", "SystemZone", "OpenDriver", "CloseDriver", "VInstall", "VRemove", "SlotVInstall", "SlotVRemove", "PtrZone", "Rename", "SetFLock", "RstFLock", "NGetTrapAddress",
+	"GetToolTrapAddress", "GetToolboxTrapAddress", "SetToolTrapAddress", "SysEnvirons", "LMGetROM85", "CalcVis", "CalcVisBehind", "PaintOne", "PaintBehind",
 	"GetWMgrPort", "LMGetWindowList", "MIDISignIn", "MIDISignOut", "MIDIAddPort", "MIDIRemovePort" };
 /* The classic routines that Carbon has but that were not bridged for classic applications (the earlier list) */
 static const char *const earlier_names[] = { "ApplicationZone", "CallUniversalProc", "CheckItem", "CloseDeskAcc", "CountMItems", "Delay",
@@ -636,8 +757,10 @@ int main(int argc, char **argv)
 	alarm(120);
 	scenario_memory();
 	scenario_files();
+	scenario_file_flags();
 	scenario_pb();
 	scenario_misc();
+	scenario_pb_async();
 	scenario_traps();
 	scenario_trap_refusals();
 	scenario_vbl();

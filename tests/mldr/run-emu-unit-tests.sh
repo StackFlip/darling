@@ -91,6 +91,10 @@ run_test() {
 # the architecture mldr checks in with darlingserver as: the guest's, not the aarch64 host's
 run_test mldr_rpc_arch_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/rpc_arch.c"
 
+# ARM64 TSD and CPU number instruction scanner/rewriter and Mach-O segment loader
+run_test mldr_tsd_rewrite_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/tsd_rewrite.c" "$root/src/startup/mldr/tsd_rewrite.c"
+run_test mldr_segment_mapping_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/segment_mapping.c" "$root/src/startup/mldr/exec_policy.c" "$root/src/startup/mldr/tsd_rewrite.c"
+
 # the emulator backend bridge: the dlsym bridge and callback thunks, and the shim search order
 run_test mldr_emu_bridge_test "$cc" "${mldr_cflags[@]}" \
 	"$root/tests/mldr/emu_bridge.c" "$emu_dir/emu_elfcalls.c" "$emu_dir/emu_syscall.c" "$emu_dir/emu_guest_common.c" -ldl
@@ -132,6 +136,13 @@ run_test mldr_emu_hostlib32_indeterminate_ptr_test "$cc" "${mldr_cflags[@]}" "$r
 	"$emu_dir/emu_guest_alloc32.c" "$emu_dir/emu_hostobj32.c" "$emu_dir/emu_x11_layout.c" \
 	"$emu_dir/emu_aapcs64_invoke.S" "${hostlib_srcs[@]}" "${lowheap_ldflags[@]}" -ldl -lm
 covered_ctest+=(mldr_emu_hostlib32_indeterminate_ptr)
+
+# the host functions of the signature table a big-endian guest may call (string arguments) and may not (other pointers)
+run_test mldr_emu_dlsym32_string_args_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/emu_dlsym32_string_args.c" \
+	"$emu_dir/emu_x11_thunks.c" "$emu_dir/emu_dlsym32.c" "$emu_dir/emu_dlsym32_sigs.c" "$emu_dir/emu_dlsym32_gl_sigs.c" \
+	"$emu_dir/emu_guest_alloc32.c" "$emu_dir/emu_hostobj32.c" "$emu_dir/emu_x11_layout.c" \
+	"$emu_dir/emu_aapcs64_invoke.S" "${hostlib_srcs[@]}" "${lowheap_ldflags[@]}" -ldl -lm
+covered_ctest+=(mldr_emu_dlsym32_string_args)
 
 # the host heap below 4 GiB: replaces the C library's allocation functions
 run_test mldr_emu_lowheap32_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/lowheap32.c" "$emu_dir/emu_lowheap32.c" \
@@ -274,7 +285,7 @@ if [ -f "$dolphin_ppc_dir/CMakeLists.txt" ]; then
 		/^else\(\)/ {listed = 0}
 		listed && match($0, /Source\/[A-Za-z0-9_\/]*\.cpp/) {print substr($0, RSTART, RLENGTH)}' "$dolphin_ppc_dir/CMakeLists.txt")
 fi
-covered_ctest+=(mldr_ppc_backend mldr_ppc_backend_interpreter mldr_ppc_backend_cached mldr_ppc_backend_jit mldr_ppc_align mldr_ppc_lowmem_)
+covered_ctest+=(mldr_ppc_backend mldr_ppc_backend_interpreter mldr_ppc_backend_cached mldr_ppc_backend_jit mldr_ppc_align mldr_ppc_power mldr_ppc_lowmem_)
 if [ -f "$dolphin_ppc_dir/CMakeLists.txt" ]; then
 	echo "== building dolphin-ppc from $dolphin_ppc_dir"
 	ppc_obj=$out/ppc_backend_obj
@@ -304,6 +315,10 @@ if [ -f "$dolphin_ppc_dir/CMakeLists.txt" ]; then
 		# misaligned floating-point and multiple-word accesses: the test links emu_ppc_align.c against the same backend
 		LD_LIBRARY_PATH=$out run_test mldr_ppc_align_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/ppc_align.c" \
 			"$emu_dir/ppc/emu_ppc_align.c" "-L$out" -ldarling-ppc -lm
+		# the POWER instructions of the PowerPC 601: the backend raises the illegal-instruction exception, and
+		# emu_ppc_power.c carries the instruction out
+		LD_LIBRARY_PATH=$out run_test mldr_ppc_power_test "$cc" "${mldr_cflags[@]}" "$root/tests/mldr/ppc_power.c" \
+			"$emu_dir/ppc/emu_ppc_power.c" "-L$out" -ldarling-ppc -lm
 		# the low-memory window of a classic process, on each core
 		for core in "${ppc_cores[@]}"; do
 			DARLING_PPC_CORE=$core LD_LIBRARY_PATH=$out run_test "mldr_ppc_lowmem_${core}_test" "$cc" "${mldr_cflags[@]}" \
@@ -331,16 +346,32 @@ else
 fi
 
 # the guest programs through a built shim (mldr_emu_guest in the WITH_FEXCORE block of CMake; needs a 4 KiB-page host).
-# A SKIP (exit 77: no 4 KiB pages, no lld) counts as passed here, as in ctest; the last line of its log says which.
+# A SKIP (exit 77) names its reason in the last line of the log. Whoever sets EMU_REQUIRE_GUEST=1 wants it to fail.
 if [ -n "${EMU_BACKEND_LIB:-}" ]; then
 	echo "== mldr_emu_guest"
 	"$root/tests/mldr/run-emu-guest-tests.sh" "$EMU_BACKEND_LIB" > "$out/mldr_emu_guest.log" 2>&1
 	case $? in
-	0 | 77) passed=$((passed + 1)); tail -3 "$out/mldr_emu_guest.log" ;;
+	0) passed=$((passed + 1)); tail -3 "$out/mldr_emu_guest.log" ;;
+	77)
+		tail -1 "$out/mldr_emu_guest.log"
+		if [ "${EMU_REQUIRE_GUEST:-}" = 1 ]; then failed+=(mldr_emu_guest); else skipped=$((skipped + 1)); fi
+		;;
 	*) cat "$out/mldr_emu_guest.log"; echo "FAIL mldr_emu_guest"; failed+=(mldr_emu_guest) ;;
 	esac
 else
 	echo "== mldr_emu_guest: skipped (set EMU_BACKEND_LIB to a built libdarling-fexcore.so to run it)"
+	if [ "${EMU_REQUIRE_GUEST:-}" = 1 ]; then failed+=(mldr_emu_guest); fi
+fi
+
+# the pty forwarding of the launcher (needs python3 and a pty)
+echo "== launcher_shell_loop_test"
+if timeout -k 10 300 python3 "$root/tests/launcher/shell-loop.py" "$root/src/startup/darling.c" --cc "$cc" \
+	> "$out/launcher_shell_loop.log" 2>&1; then
+	passed=$((passed + 1))
+else
+	cat "$out/launcher_shell_loop.log"
+	echo "FAIL launcher_shell_loop_test"
+	failed+=(launcher_shell_loop_test)
 fi
 
 # the validation of tests/mldr/build-fexcore-shim.py (needs python3, not FEX)
@@ -370,6 +401,7 @@ launcher_test locale locale.c launcher-locale.c
 launcher_test openargs openargs.c launcher-openargs.c
 launcher_test pulse pulse.c launcher-pulse.c
 launcher_test tmp tmp.c launcher-tmp.c
+launcher_test prefix_links prefix-links.c launcher-tmp.c
 launcher_test mode mode.c launcher-mode.c launcher-server.c
 launcher_test rootless_ns rootless-ns.c launcher-server.c
 launcher_test prefix prefix.c launcher-prefix.c
@@ -377,6 +409,12 @@ launcher_test muvm_trampoline muvm-trampoline.c muvm-trampoline.c
 launcher_test server server.c launcher-server.c
 launcher_test prefix_state prefix-state.c
 launcher_test profile_prefix profile-prefix.c
+launcher_test marker marker.c launcher-marker.c
+launcher_test status status.c launcher-status.c launcher-mode.c
+mkdir -p "$out/include"
+sh "$root/tests/launcher/extract-fallback.sh" "$root/src/startup/darling.c" "$out/include/fallback.inc"
+run_test launcher_fallback_test "$cc" "${cflags[@]}" "-I$out/include" "$root/tests/launcher/fallback.c" "$root/src/startup/launcher-mode.c"
+covered+=(tests/launcher/fallback.c)
 
 # launcher-path.c includes darling-config.h, which CMake's configure_file makes from
 # src/include/darling-config.h.in; fill in the same values the package build does (prefix /usr)

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Darling Developers
 """Host-side tests for the desktop integration (src/desktop-integration).
 
-Usage: darling-desktop.py <script> <mime xml> <binary desktop> <bundle desktop> <install prefix>
+Usage: darling-desktop.py <script> <mime xml> <binary desktop> <bundle desktop> <install bindir>
 
 Runs the installed host helper against a stand-in launcher returning LaunchServices snapshots,
 and checks reconciliation and launch arguments. Where the host has the
@@ -24,7 +24,12 @@ import xml.etree.ElementTree as ET
 SCRIPT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 MIME_XML = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 DESKTOPS = [Path(path).resolve() for path in sys.argv[3:5]] if len(sys.argv) > 4 else []
-PREFIX = sys.argv[5] if len(sys.argv) > 5 else None
+BINDIR = sys.argv[5] if len(sys.argv) > 5 else None
+
+
+# These only bound a hang. The helper syncs what it writes to disk and runs a second Python
+# process, so on a loaded machine or a slow disk a single run can take many seconds.
+TIMEOUT = 60
 
 
 def desktop_exec_args(value):
@@ -110,7 +115,7 @@ else:
         self.snapshot.write_bytes(plistlib.dumps({"version": 1, "apps": apps}, fmt=plistlib.FMT_BINARY))
 
     def run_helper(self, *args, check=True):
-        return subprocess.run([str(self.helper), *args], env=self.env, check=check, timeout=5,
+        return subprocess.run([str(self.helper), *args], env=self.env, check=check, timeout=TIMEOUT,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def desktop_for(self, app):
@@ -178,8 +183,8 @@ else:
     def test_real_launcher_passes_exact_guest_path(self):
         self.run_helper("sync")
         app = self.apps[1]
-        subprocess.run(["gio", "launch", str(self.desktop_for(app))], env=self.env, check=True, timeout=5)
-        for _ in range(100):
+        subprocess.run(["gio", "launch", str(self.desktop_for(app))], env=self.env, check=True, timeout=TIMEOUT)
+        for _ in range(TIMEOUT * 50):
             if self.received.is_file():
                 break
             time.sleep(0.02)
@@ -190,9 +195,9 @@ else:
         binary = entry_values(DESKTOPS[0])
         bundle = entry_values(DESKTOPS[1])
         self.assertEqual(binary["MimeType"], "application/x-mach-binary;")
-        self.assertEqual(desktop_exec_args(binary["Exec"]), [PREFIX + "/bin/darling", "%f"])
+        self.assertEqual(desktop_exec_args(binary["Exec"]), [BINDIR + "/darling", "%f"])
         self.assertEqual(bundle["MimeType"], "application/x-apple-app-bundle;")
-        self.assertEqual(desktop_exec_args(bundle["Exec"]), [PREFIX + "/bin/darling", "open", "%f"])
+        self.assertEqual(desktop_exec_args(bundle["Exec"]), [BINDIR + "/darling", "open", "%f"])
 
     def test_desktop_files_validate(self):
         validator = shutil.which("desktop-file-validate")
@@ -205,6 +210,70 @@ else:
                                     stderr=subprocess.STDOUT, text=True)
             self.assertEqual(result.returncode, 0, f"{path}: {result.stdout}")
             self.assertNotIn("error", result.stdout, f"{path}: {result.stdout}")
+
+    def test_list_json_reports_every_app(self):
+        self.run_helper("sync")
+        result = self.run_helper("list", "--json")
+        document = json.loads(result.stdout)
+        self.assertEqual(document["schema"], 1)
+        self.assertEqual(document["prefix"], str(self.prefix))
+        self.assertEqual(document["output_dir"], str(self.output))
+        self.assertEqual(len(document["apps"]), 2)
+
+        by_path = {app["path"]: app for app in document["apps"]}
+        viewer = by_path["/Applications/Viewer.app"]
+        self.assertEqual(viewer["name"], "Viewer")
+        self.assertEqual(viewer["bundle_id"], "org.example.viewer")
+        self.assertEqual(viewer["app_id"], hashlib.sha256(b"/Applications/Viewer.app").hexdigest())
+        self.assertEqual(viewer["entry"], str(self.desktop_for(self.apps[0])))
+        self.assertTrue(viewer["published"])
+        self.assertFalse(viewer["packaged"])
+
+        # The identity is the one `launch` takes, so a launcher can start an application with it.
+        self.assertTrue(self.run_helper("list", "--json").stdout.count(viewer["app_id"]) >= 1)
+        self.assertIn(viewer["app_id"], str(self.desktop_for(self.apps[0])))
+
+    def test_list_without_sync_reports_unpublished(self):
+        result = self.run_helper("list", "--json")
+        apps = json.loads(result.stdout)["apps"]
+        self.assertEqual(len(apps), 2)
+        self.assertFalse(any(app["published"] for app in apps))
+        # Nothing was written: not even the state directory, and certainly no entry.
+        self.assertEqual(list(self.output.glob("*.desktop")), [])
+        self.assertFalse((self.root / "state/darling").exists())
+
+    def test_list_is_readable_as_text(self):
+        result = self.run_helper("list")
+        self.assertIn("Viewer", result.stdout)
+        self.assertIn("org.example.viewer", result.stdout)
+        self.assertIn("/Applications/Viewer.app", result.stdout)
+
+    def test_list_sorts_by_name(self):
+        apps = json.loads(self.run_helper("list", "--json").stdout)["apps"]
+        names = [app["name"].casefold() for app in apps]
+        self.assertEqual(names, sorted(names))
+
+    def test_list_names_packaged_apps(self):
+        finder = {"path": "/System/Library/CoreServices/Finder.app", "bundle_id": "com.apple.finder",
+                  "name": "Finder"}
+        self.write_snapshot([finder, self.apps[0]])
+        desktop_dir = self.prefix / "share/applications"
+        desktop_dir.mkdir(parents=True, exist_ok=True)
+        (desktop_dir / "org.darlinghq.Darling.Finder.desktop").touch()
+        apps = json.loads(self.run_helper("list", "--json").stdout)["apps"]
+        by_path = {app["path"]: app for app in apps}
+        self.assertTrue(by_path["/System/Library/CoreServices/Finder.app"]["packaged"])
+        self.assertFalse(by_path["/Applications/Viewer.app"]["packaged"])
+
+    def test_json_is_refused_outside_list(self):
+        self.assertNotEqual(self.run_helper("sync", "--json", check=False).returncode, 0)
+        self.assertNotEqual(self.run_helper("clean", "--json", check=False).returncode, 0)
+
+    def test_list_reports_a_broken_snapshot(self):
+        self.snapshot.write_bytes(b"not a property list")
+        result = self.run_helper("list", "--json", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("darling-desktop:", result.stderr)
 
     def test_mime_xml(self):
         root = ET.parse(MIME_XML).getroot()
@@ -227,6 +296,6 @@ else:
 
 
 if __name__ == "__main__":
-    if any(item is None for item in (SCRIPT, MIME_XML, PREFIX)) or len(DESKTOPS) != 2:
+    if any(item is None for item in (SCRIPT, MIME_XML, BINDIR)) or len(DESKTOPS) != 2:
         sys.exit(__doc__)
     unittest.main(argv=sys.argv[:1])

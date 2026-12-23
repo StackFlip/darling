@@ -174,7 +174,9 @@ static void load_fat(int fd, cpu_type_t cpu, bool expect_dylinker, char** argv, 
 static void load(const char* path, cpu_type_t cpu, bool expect_dylinker, char** argv, struct load_results* lr);
 static int native_prot(int prot);
 static void setup_space(struct load_results* lr, bool is_64_bit);
-#if defined(MLDR_HAS_CS_GET_STATE) && defined(MLDR_HAS_CS_REGISTER_IMAGE) && defined(MLDR_HAS_GET_SYSTEM_CONFIG)
+#if defined(MLDR_HAS_CS_GET_STATE) && defined(MLDR_HAS_CS_REGISTER_IMAGE) && defined(MLDR_HAS_GET_SYSTEM_CONFIG) && \
+	defined(MLDR_HAS_CS_HAS_LAUNCH_REQUIREMENT) && defined(MLDR_HAS_CS_REGISTER_LAUNCH_IMAGE) && \
+	defined(MLDR_HAS_CS_GET_EXECUTABLE_HASHES)
 static int code_signing_gate(int fd, uint64_t image_offset, struct load_results* lr);
 #elif defined(MLDR_HAS_CS_GET_STATE) || defined(MLDR_HAS_CS_REGISTER_IMAGE)
 #error Incomplete darlingserver code signing protocol
@@ -185,7 +187,9 @@ static int code_signing_gate(int fd, uint64_t image_offset, struct load_results*
 static void seal_segment(const char* name, uintptr_t address, uint64_t file_size, int prot);
 static void process_special_env(struct load_results* lr);
 static void start_thread(struct load_results* lr);
+#ifdef MLDR_XSIM_MAIN_IMAGE_ONLY
 static void read_executable_boothash(struct load_results* lr);
+#endif
 static bool is_kernel_at_least(int major, int minor);
 static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
 #if defined(__x86_64__) || defined(__aarch64__)
@@ -379,13 +383,14 @@ int main(int argc, char** argv, char** envp)
 			--i;
 			continue;
 		}
-		// If we were passed __mldr_DYLD_ROOT_PATH, it is a special case of DYLD_ROOT_PATH needing to be set,
-		// so we remove the prefix, so dyld reads it as DYLD_ROOT_PATH
+		// __mldr_DYLD_ROOT_PATH is Darling's system root for a program started before the prefix is the
+		// root (the container's first program). dyld gets it under a private name, __DARLING_SYSTEM_ROOT,
+		// not as DYLD_ROOT_PATH: that variable is the simulators' and applies only to simulator programs,
+		// while Darling's root must apply to every program. The two names have the same length, so the
+		// string is renamed in place.
 		else if (ENV_VAR_MATCHES("__mldr_DYLD_ROOT_PATH=")) {
-			const char* env_p = mldr_load_results.envp[i];
-			env_p += (sizeof("__mldr_") - 1);
-			size_t len_remaining = strlen(env_p) + 1;
-			memmove(mldr_load_results.envp[i], env_p, len_remaining);
+			_Static_assert(sizeof("__mldr_DYLD_ROOT_PATH") == sizeof("__DARLING_SYSTEM_ROOT"), "names of equal length");
+			memcpy(mldr_load_results.envp[i], "__DARLING_SYSTEM_ROOT", sizeof("__DARLING_SYSTEM_ROOT") - 1);
 		}
 	}
 
@@ -394,7 +399,10 @@ int main(int argc, char** argv, char** envp)
 	// called from main() (see the helper).
 	mldr_load_results.ptrauth_disabled = maybe_disable_ptrauth(mldr_load_results.arm64e);
 
+#ifdef MLDR_XSIM_MAIN_IMAGE_ONLY
+	// otherwise code_signing_gate() has read both hashes
 	read_executable_boothash(&mldr_load_results);
+#endif
 
 #if DARLING_EMU_GUEST_ARM64
 	if (mldr_load_results.emulated_arm64)
@@ -423,6 +431,13 @@ int main(int argc, char** argv, char** envp)
 #ifdef MLDR_HAS_SET_EXECUTABLE_UUID
 	if (dserver_rpc_set_executable_uuid(mldr_load_results.uuid) < 0) {
 		fprintf(stderr, "Failed to tell darlingserver about our executable UUID\n");
+		exit(1);
+	}
+#endif
+
+#ifdef MLDR_HAS_SET_EXECUTABLE_PLATFORM
+	if (dserver_rpc_set_executable_platform(mldr_load_results.platform) < 0) {
+		fprintf(stderr, "Failed to tell darlingserver about our executable platform\n");
 		exit(1);
 	}
 #endif
@@ -941,6 +956,16 @@ void __mldr_socket_bitmap_postfork_child(void) {
 	pthread_mutex_init(&socket_bitmap.mutex, NULL);
 }
 
+int __mldr_hide_fd(int fd) {
+	int hidden = socket_bitmap_place(&socket_bitmap, fd);
+
+	if (hidden != fd)
+		close(fd);
+	if (hidden >= 0)
+		fcntl(hidden, F_SETFD, FD_CLOEXEC);
+	return hidden;
+}
+
 int __mldr_create_rpc_socket(void) {
 	int pre_fd = -1;
 	int fd = -1;
@@ -970,6 +995,11 @@ int __mldr_create_rpc_socket(void) {
 
 	sa_family_t family = AF_UNIX;
 	if (bind(fd, (const struct sockaddr*)&family, sizeof(family)) < 0) {
+		goto err_out;
+	}
+
+	// only darlingserver sends to this socket; the kernel then drops datagrams from any other sender
+	if (connect(fd, (const struct sockaddr*)&__dserver_socket_address_data, sizeof(__dserver_socket_address_data)) < 0) {
 		goto err_out;
 	}
 
@@ -1286,6 +1316,17 @@ static bool own_code_signing_state(dserver_cs_state_t* state) {
 	return dserver_rpc_cs_get_state(0, state, sizeof(*state)) == 0;
 }
 
+static void format_executable_hash(char* str, const uint8_t hash[DSERVER_CS_CDHASH_LEN]) {
+	static const char hex[] = "0123456789abcdef";
+	_Static_assert(MLDR_EXECUTABLE_HASH_STRING_SIZE == 2 * DSERVER_CS_CDHASH_LEN + 1,
+		"executable hash string must hold the full hash");
+	for (size_t i = 0; i < DSERVER_CS_CDHASH_LEN; ++i) {
+		str[2 * i] = hex[hash[i] >> 4];
+		str[2 * i + 1] = hex[hash[i] & 15];
+	}
+	str[2 * DSERVER_CS_CDHASH_LEN] = '\0';
+}
+
 // What is wrong with the registered image's signature, or NULL if nothing is.
 static const char* code_signing_problem(void) {
 	dserver_cs_state_t state;
@@ -1352,13 +1393,18 @@ static int code_signing_gate(int fd, uint64_t image_offset, struct load_results*
 	uint32_t policy = dserver_code_signing_policy_off;
 	uint32_t flags = 0;
 	int code;
+	bool launch_requirement = false;
 
 	if (own_code_signing_state(&state))
 		policy = state.code_signing_policy;
 	if (policy > dserver_code_signing_policy_enforce)
 		policy = dserver_code_signing_policy_enforce;
 
-	if (policy == dserver_code_signing_policy_enforce) {
+	// A failed policy query must not admit an image whose checkout has a requirement.
+	if (dserver_rpc_cs_has_launch_requirement(&launch_requirement) < 0)
+		refuse_executable("launch requirement could not be read");
+
+	if (launch_requirement || policy == dserver_code_signing_policy_enforce) {
 		int snapshot = mldr_snapshot_image(fd);
 		if (snapshot < 0) {
 			char problem[128];
@@ -1370,7 +1416,13 @@ static int code_signing_gate(int fd, uint64_t image_offset, struct load_results*
 		fd = snapshot;
 	}
 
-	code = dserver_rpc_cs_register_image(fd, image_offset, &flags);
+	if (launch_requirement) {
+		code = dserver_rpc_cs_register_launch_image(fd, image_offset, &flags);
+		if (code < 0 || !(flags & CS_VALID))
+			refuse_executable("does not satisfy the launch requirement");
+	} else {
+		code = dserver_rpc_cs_register_image(fd, image_offset, &flags);
+	}
 
 	if (policy == dserver_code_signing_policy_enforce) {
 		// under enforce, darlingserver reports CS_VALID only for a valid signature
@@ -1387,6 +1439,14 @@ static int code_signing_gate(int fd, uint64_t image_offset, struct load_results*
 			fprintf(stderr, "mldr: warning: %s: its code signature %s; "
 				"code signing enforcement would refuse to run it\n",
 				exec_path ? exec_path : "(unknown)", problem);
+		}
+	}
+
+	if (code == 0) {
+		dserver_executable_hashes_t hashes;
+		if (dserver_rpc_cs_get_executable_hashes(&hashes) == 0) {
+			format_executable_hash(lr->executable_cdhash, hashes.cdhash);
+			format_executable_hash(lr->executable_boothash, hashes.boothash);
 		}
 	}
 
@@ -1415,6 +1475,7 @@ static void seal_segment(const char* name, uintptr_t address, uint64_t file_size
 	}
 }
 
+#ifdef MLDR_XSIM_MAIN_IMAGE_ONLY
 // XNU passes "executable_boothash" to every signed executable: libmalloc derives its bucketing keys from it, and aborts
 // security-critical processes (launchd) that did not get it. Only ARM64 processes get it here, because the malloc
 // zones that read it are the default there; an x86_64 process keeps the vector it had.
@@ -1432,6 +1493,7 @@ static void read_executable_boothash(struct load_results* lr) {
 	for (size_t i = 0; i < sizeof(hash.bytes); ++i)
 		snprintf(lr->executable_boothash + 2 * i, 3, "%02x", hash.bytes[i]);
 }
+#endif
 
 static void start_thread(struct load_results* lr) {
 	// An emulated guest's main thread runs in the emulator backend (neither returns).

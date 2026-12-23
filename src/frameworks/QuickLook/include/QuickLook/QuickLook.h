@@ -21,6 +21,9 @@
 #ifndef _QuickLook_H_
 #define _QuickLook_H_
 
+#include <CoreFoundation/CoreFoundation.h>
+
+#ifdef __OBJC__
 #import <Foundation/Foundation.h>
 
 #import <QuickLook/QLTestingLog.h>
@@ -29,6 +32,21 @@
 #import <QuickLook/QLDebugSatelliteController.h>
 #import <QuickLook/QLPreview.h>
 #import <QuickLook/QLImageWrapper.h>
+#endif
+
+CF_EXTERN_C_BEGIN
+
+extern const CFStringRef QLSeamlessOpeningDisplayStateScreenFrameKey;
+extern const CFStringRef QLSeamlessOpeningDisplayStateScrollKey;
+
+extern const CFStringRef kQLPreviewPropertyAttachmentDataKey;
+extern const CFStringRef kQLPreviewPropertyAttachmentsKey;
+extern const CFStringRef kQLPreviewPropertyHeightKey;
+extern const CFStringRef kQLPreviewPropertyMIMETypeKey;
+extern const CFStringRef kQLPreviewPropertyTextEncodingNameKey;
+extern const CFStringRef kQLPreviewPropertyWidthKey;
+
+CF_EXTERN_C_END
 
 void* QLAdaptContextCTMToFitRectInRect(void);
 void* QLAdaptContextCTMToScaleRectToRect(void);

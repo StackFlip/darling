@@ -51,6 +51,7 @@
 #define __user
 
 #define EXECUTABLE_PATH "executable_path="
+#define EXECUTABLE_CDHASH "executable_cdhash="
 #define EXECUTABLE_BOOTHASH "executable_boothash="
 
 #if defined(GEN_32BIT) && DARLING_EMU_GUEST_PPC
@@ -117,9 +118,16 @@ bool __darling_arm64_rseq_cpu_offset(intptr_t* offset);
 
 static struct elf_calls _elfcalls;
 
-#if defined(GEN_32BIT) && DARLING_EMU_GUEST32
-// The strings argv and envp point to are on the host's stack, above 4 GiB, where a 32-bit guest cannot reach them. This
-// copies them to `dst`, in guest memory, and makes the first `count` entries of `vec` (stopping at a NULL one) point
+// (this file is included once per word size)
+#ifndef MLDR_STACK_STRING_HELPERS
+#define MLDR_STACK_STRING_HELPERS
+// The strings argv and envp point to belong to mldr's own (Linux) process: they are on the host's stack or heap, outside
+// the guest's memory map. A 32-bit guest cannot even reach them (the host's stack is above 4 GiB). A 64-bit guest can,
+// but nothing keeps the guest from mapping over them: the Darwin address space layout has fixed addresses (the shared
+// region of a simulator, for one), and a mapping there replaces the strings the process was started with. XNU copies
+// the strings onto the new process's stack, and so does this.
+//
+// This copies them to `dst`, in guest memory, and makes the first `count` entries of `vec` (stopping at a NULL one) point
 // to the copies. Returns the number of bytes used, which is the size `dst` must have had.
 static size_t relocate_strings_to_guest(char** vec, size_t count, char* dst)
 {
@@ -141,7 +149,8 @@ static size_t strings_size(char* const* vec, size_t count)
 		size += strlen(vec[i]) + 1;
 	return size;
 }
-#endif
+
+#endif // MLDR_STACK_STRING_HELPERS
 
 void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 {
@@ -173,49 +182,18 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	intptr_t rseq_cpu_offset = 0;
 	char __user* ptrauth_user = NULL;
 #endif
-	// two more for the Nano request and the boot hash
-	char __user* applep_contents[MLDR_APPLEP_COUNT + 2];
+	// room for the optional entries: the Nano request and the two hashes
+	char __user* applep_contents[MLDR_APPLEP_COUNT + 3] = {0};
+	size_t applep_count = 0;
 	const char nano[] = "MallocNanoZone=1";
-	const bool nano_enabled = (lr->exec_spawn_flags & MLDR_EXEC_SPAWN_NANO) != 0;
-	const size_t nano_size = nano_enabled ? sizeof(nano) : 0;
-	const bool have_boothash = lr->executable_boothash[0] != 0;
-	const size_t boothash_size = have_boothash ? sizeof(EXECUTABLE_BOOTHASH) - 1 + sizeof(lr->executable_boothash) : 0;
+	const size_t nano_size = (lr->exec_spawn_flags & MLDR_EXEC_SPAWN_NANO) ? sizeof(nano) : 0;
+	const size_t cdhash_size = lr->executable_cdhash[0] ? sizeof(EXECUTABLE_CDHASH) - 1 + sizeof(lr->executable_cdhash) : 0;
+	const size_t boothash_size = lr->executable_boothash[0] ? sizeof(EXECUTABLE_BOOTHASH) - 1 + sizeof(lr->executable_boothash) : 0;
 	const size_t arch_size = MLDR_TSD_SLOT_SIZE + MLDR_ELFCALLS_SIZE_SIZE + MLDR_RSEQ_CPU_SIZE + MLDR_PTRAUTH_SIZE;
-	size_t argc = 0, envc = 0, string_bytes = 0;
-	while (argc < lr->argc && lr->argv[argc])
-		string_bytes += strlen(lr->argv[argc++]) + 1;
-	while (envc < lr->envc && lr->envp[envc])
-		string_bytes += strlen(lr->envp[envc++]) + 1;
-	lr->argc = argc;
-	lr->envc = envc;
-	// The ARM64 emulator has already moved its strings to the guest stack.
-	bool copy_strings = !lr->emulated_arm64;
 
 #define user_long_count(_val) (((_val) + (sizeof(user_long_t) - 1)) / sizeof(user_long_t))
 
 	elfcalls_make(&_elfcalls);
-
-#if defined(GEN_32BIT) && DARLING_EMU_GUEST32
-	{
-		// the strings go right below the stack top, and everything else below them
-		const size_t arg_size = strings_size(lr->argv, lr->argc);
-		const size_t env_size = strings_size(lr->envp, lr->envc);
-		// they must leave most of the stack to the program (and must not run below the mapping)
-		if (arg_size + env_size > lr->stack_map_size / 4)
-		{
-			fprintf(stderr, "The argument and environment strings (%zu bytes) do not fit the main stack (%lu bytes)\n",
-				arg_size + env_size, lr->stack_map_size);
-			exit(1);
-		}
-		const unsigned long new_top = (lr->stack_top - arg_size - env_size) & ~15UL;
-		char* const dst = (char*) new_top;
-		const size_t used = relocate_strings_to_guest(lr->argv, lr->argc, dst);
-		relocate_strings_to_guest(lr->envp, lr->envc, dst + used);
-		lr->stack_map_size -= lr->stack_top - new_top;
-		lr->stack_top = new_top;
-		copy_strings = false;
-	}
-#endif
 
 	// Produce executable_path=... for applep
 	executable_buf[sizeof(executable_buf) - 1] = '\0';
@@ -251,14 +229,53 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 
 	// printk(KERN_NOTICE "Stack top: %p\n", bprm->p);
 	exepath_len = strlen(executable_path);
-	sp = (user_long_t*) (lr->stack_top & ~(sizeof(user_long_t)-1));
+
+	// a vector may end before its count
+	size_t argc = 0, envc = 0;
+	while (argc < lr->argc && lr->argv[argc])
+		++argc;
+	while (envc < lr->envc && lr->envp[envc])
+		++envc;
+	lr->argc = argc;
+	lr->envc = envc;
 
 	// Include terminating NULLs, optional apple entries and padding for a 16-byte aligned SP.
-	const size_t words = 2 + (argc + 1) + (envc + 1) + MLDR_APPLEP_COUNT + nano_enabled + have_boothash;
+	const size_t words = 2 + (argc + 1) + (envc + 1) + MLDR_APPLEP_COUNT +
+		(nano_size != 0) + (cdhash_size != 0) + (boothash_size != 0);
 	const size_t bytes = exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls)
-		+ arch_size + nano_size + boothash_size + (copy_strings ? string_bytes : 0);
+		+ arch_size + nano_size + cdhash_size + boothash_size;
 	const size_t needed = (words + user_long_count(bytes)) * sizeof(user_long_t);
-	const uintptr_t stack_start = ((uintptr_t)sp - needed) & ~(uintptr_t)15;
+	const size_t string_bytes = strings_size(lr->argv, argc) + strings_size(lr->envp, envc);
+	bool relocate = true;
+#if defined(GEN_32BIT) && DARLING_EMU_GUEST32
+	// the strings must leave most of the stack to the program
+	if (string_bytes > lr->stack_map_size / 4)
+	{
+		fprintf(stderr, "The argument and environment strings (%zu bytes) do not fit the main stack (%lu bytes)\n",
+			string_bytes, lr->stack_map_size);
+		exit(1);
+	}
+#else
+	// setup_space() makes the mapping large enough for the strings, unless the stack limit is lower. Then they stay where
+	// they are, and the program can still reach them there. 32 bytes are the padding of both alignments.
+	if (string_bytes > lr->stack_map_size || needed + 32 > lr->stack_map_size - string_bytes)
+		relocate = false;
+	// The ARM64 emulator has already moved its strings to the guest stack.
+	if (lr->emulated_arm64)
+		relocate = false;
+#endif
+	if (relocate)
+	{
+		// the strings go right below the stack top, and everything else below them
+		const unsigned long new_top = (lr->stack_top - string_bytes) & ~15UL;
+		char* const dst = (char*) new_top;
+		const size_t used = relocate_strings_to_guest(lr->argv, lr->argc, dst);
+		relocate_strings_to_guest(lr->envp, lr->envc, dst + used);
+		lr->stack_map_size -= lr->stack_top - new_top;
+		lr->stack_top = new_top;
+	}
+
+	const uintptr_t stack_start = (lr->stack_top - needed) & ~(uintptr_t)15;
 	if (needed > lr->stack_map_size || lr->stack_top - stack_start > lr->stack_map_size)
 	{
 		fprintf(stderr, "Insufficient stack space for argv/envp and apple vector\n");
@@ -333,10 +350,10 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	}
 #endif
 
-	applep_contents[0] = exepath_user;
-	applep_contents[1] = kernfd_user;
-	applep_contents[2] = elfcalls_user;
-	size_t applep_count = 3;
+	applep_contents[applep_count++] = exepath_user;
+	applep_contents[applep_count++] = kernfd_user;
+	applep_contents[applep_count++] = elfcalls_user;
+	// Pack optional entries because a null pointer ends the vector.
 #ifdef MLDR_ARM64_APPLEP
 	applep_contents[applep_count++] = tsd_slot_user;
 	applep_contents[applep_count++] = elfcalls_size_user;
@@ -351,20 +368,22 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	}
 #endif
 	char* cursor = elfcalls_user - arch_size;
-	if (nano_enabled) {
+	if (nano_size) {
 		cursor -= nano_size;
 		applep_contents[applep_count++] = memcpy(cursor, nano, nano_size);
 	}
-	if (have_boothash) {
+	if (cdhash_size) {
+		cursor -= cdhash_size;
+		snprintf(cursor, cdhash_size, EXECUTABLE_CDHASH "%s", lr->executable_cdhash);
+		applep_contents[applep_count++] = cursor;
+	}
+	if (boothash_size) {
 		cursor -= boothash_size;
 		snprintf(cursor, boothash_size, EXECUTABLE_BOOTHASH "%s", lr->executable_boothash);
 		applep_contents[applep_count++] = cursor;
 	}
 	applep_contents[applep_count++] = NULL;
 
-	// Keep native strings on the Mach-O stack, out of the shared cache's address range.
-	if (copy_strings)
-		cursor -= string_bytes;
 	lr->stack_top = (unsigned long) sp;
 
 	// XNU bsd/kern/kern_exec.c pushes the Mach header only if it loaded
@@ -384,13 +403,7 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	argv = sp;
 	for (size_t i = 0; i < argc; ++i)
 	{
-		char* str = lr->argv[i];
-		if (copy_strings) {
-			size_t len = strlen(str) + 1;
-			str = memcpy(cursor, str, len);
-			cursor += len;
-		}
-		if (__put_user((user_long_t)(uintptr_t)str, argv++))
+		if (__put_user((user_long_t)(uintptr_t)lr->argv[i], argv++))
 		{
 			fprintf(stderr, "Failed to copy an argument pointer to stack\n");
 			exit(1);
@@ -406,13 +419,7 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
 	envp = argv;
 	for (size_t i = 0; i < envc; ++i)
 	{
-		char* str = lr->envp[i];
-		if (copy_strings) {
-			size_t len = strlen(str) + 1;
-			str = memcpy(cursor, str, len);
-			cursor += len;
-		}
-		if (__put_user((user_long_t)(uintptr_t)str, envp++))
+		if (__put_user((user_long_t)(uintptr_t)lr->envp[i], envp++))
 		{
 			fprintf(stderr, "Failed to copy an environment variable pointer to stack\n");
 			exit(1);

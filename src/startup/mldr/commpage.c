@@ -1,9 +1,13 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "commpage.h"
 #include <stdint.h>
 #include <sys/mman.h>
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
+#include <sched.h>
 #include <stdio.h>
 #include <errno.h>
 #include <tgmath.h>
@@ -80,6 +84,24 @@ static unsigned get_cache_line_size(void)
 	return 0;
 }
 
+uint8_t commpage_cpu_count(long count)
+{
+	if (count <= 0)
+		return 1;
+	return count > UINT8_MAX ? UINT8_MAX : (uint8_t) count;
+}
+
+static uint8_t active_cpu_count(void)
+{
+	cpu_set_t allowed;
+	long count = 0;
+	if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
+		count = CPU_COUNT(&allowed);
+	if (count <= 0)
+		count = sysconf(_SC_NPROCESSORS_ONLN);
+	return commpage_cpu_count(count);
+}
+
 #define CGET(p) (commpage + ((p)-_COMM_PAGE_START_ADDRESS))
 
 void commpage_setup(bool _64bit)
@@ -146,20 +168,10 @@ void commpage_setup_arch(bool _64bit, bool emulated_x86)
 #endif
 
 	ncpus = (uint8_t*)CGET(_COMM_PAGE_NCPUS);
-	long conf_cpus = sysconf(_SC_NPROCESSORS_CONF);
-	if (conf_cpus < 1)
-		conf_cpus = 1;
-	if (conf_cpus > 255)
-		conf_cpus = 255;
-	*ncpus = (uint8_t)conf_cpus;
+	*ncpus = commpage_cpu_count(sysconf(_SC_NPROCESSORS_CONF));
 
 	nactivecpus = (uint8_t*)CGET(_COMM_PAGE_ACTIVE_CPUS);
-	long onln_cpus = sysconf(_SC_NPROCESSORS_ONLN);
-	if (onln_cpus < 1)
-		onln_cpus = conf_cpus;
-	if (onln_cpus > 255)
-		onln_cpus = 255;
-	*nactivecpus = (uint8_t)onln_cpus;
+	*nactivecpus = active_cpu_count();
 
 	// Better imprecise information than no information
 	physcpus = (uint8_t*)CGET(_COMM_PAGE_PHYSICAL_CPUS);
@@ -200,12 +212,16 @@ void commpage_setup_arch(bool _64bit, bool emulated_x86)
 #endif
 	{
 		my_caps = get_cpu_caps();
+		// the cache line size bit: libraries such as vImage align row sizes to twice the line size read from here,
+		// and with no bit set every aligned size comes out 0.
 		if (cl == 128)
 			my_caps |= kCache128;
 		else if (cl == 32)
 			my_caps |= kCache32;
 		else
 			my_caps |= kCache64;
+		// The CPU count is a field of the capabilities (_NumCPUs() reads it there), and the byte
+		// _COMM_PAGE_NCPUS names is part of that word, so the word must carry it.
 		my_caps |= ((uint64_t)(*ncpus) << kNumCPUsShift) & kNumCPUs;
 	}
 	if (*ncpus == 1)

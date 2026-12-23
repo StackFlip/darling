@@ -28,10 +28,14 @@ set(DARLING_SWIFT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/src/external/swift")
 # submodule's CMakeLists.txt).
 set(DARLING_SWIFT_GENERATED_DYLIBS
 	libswiftDarwin.dylib
+	libswiftSystem.dylib
+	libswiftSystem_Foundation.dylib
+	libswiftAppleArchive.dylib
 	libswiftObjectiveC.dylib
 	libswiftCoreFoundation.dylib
 	libswiftDispatch.dylib
 	libswiftos.dylib
+	libswiftOSLog.dylib
 	libswiftXPC.dylib
 	libswiftUniformTypeIdentifiers.dylib
 	libswiftIOKit.dylib
@@ -53,11 +57,32 @@ set(DARLING_SWIFT_GENERATED_DYLIBS
 set(DARLING_SWIFT_FRAMEWORKS
 	Combine
 	CryptoKit
+	DeveloperToolsSupport
 )
 
 # Builds the whole flag string once; it is identical for every target.
 function(_darling_swift_dylib_map_compute out)
 	set(map "")
+	set(generated_dylibs ${DARLING_SWIFT_GENERATED_DYLIBS})
+	if (SWIFT_TOOLCHAIN_FOUND AND BUILD_TARGET_64BIT
+			AND EXISTS "${DARLING_SWIFT_SOURCE_DIR}/overlays/CoreMedia/CMTime.swift")
+		list(APPEND generated_dylibs libswiftCoreMedia.dylib)
+	endif()
+	# The QuartzCore and Observation overlays are built from source as well, and the submodule still holds prebuilt
+	# libraries of the same names. Without an entry here those would win and a link would follow their dependencies
+	# (Metal, CoreImage, ...) to /System/Library/Frameworks paths that do not exist on the build host.
+	if (SWIFT_TOOLCHAIN_FOUND AND BUILD_TARGET_64BIT
+			AND EXISTS "${DARLING_SWIFT_SOURCE_DIR}/overlays/QuartzCore/QuartzCore.swift")
+		list(APPEND generated_dylibs libswiftQuartzCore.dylib)
+	endif()
+	if (SWIFT_TOOLCHAIN_FOUND AND BUILD_TARGET_64BIT
+			AND EXISTS "${DARLING_SWIFT_SOURCE_DIR}/overlays/Observation/observation.cmake"
+			AND EXISTS "${DARLING_SWIFT_SOURCE_DIR}/../swift-runtime-headers/include/swift/Threading/ThreadLocalStorage.h")
+		list(APPEND generated_dylibs libswiftObservation.dylib)
+	endif()
+	if (DARLING_BUILD_SWIFT_NATURALLANGUAGE)
+		list(APPEND generated_dylibs libswiftNaturalLanguage.dylib)
+	endif()
 
 	# CONFIGURE_DEPENDS makes the generator re-run the glob at build time, so a
 	# dylib added to the submodule is picked up without a manual re-configure.
@@ -70,15 +95,15 @@ function(_darling_swift_dylib_map_compute out)
 
 	foreach(swift_dylib ${src_dylibs})
 		get_filename_component(swift_name "${swift_dylib}" NAME)
-		list(FIND DARLING_SWIFT_GENERATED_DYLIBS "${swift_name}" _is_gen)
+		list(FIND generated_dylibs "${swift_name}" _is_gen)
 		if (_is_gen EQUAL -1)
-			string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/${swift_name}:${swift_dylib} -Wl,-dylib_file,@rpath/${swift_name}:${swift_dylib}")
+			string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/${swift_name}:${swift_dylib}\" \"-Wl,-dylib_file,@rpath/${swift_name}:${swift_dylib}\"")
 		endif()
 	endforeach()
 
-	foreach(gen_name ${DARLING_SWIFT_GENERATED_DYLIBS})
+	foreach(gen_name ${generated_dylibs})
 		set(gen_path "${CMAKE_BINARY_DIR}/src/external/swift/${gen_name}")
-		string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/${gen_name}:${gen_path} -Wl,-dylib_file,@rpath/${gen_name}:${gen_path}")
+		string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/${gen_name}:${gen_path}\" \"-Wl,-dylib_file,@rpath/${gen_name}:${gen_path}\"")
 	endforeach()
 
 	# Foundation re-exports the Foundation overlay, which itself links Foundation. Foundation therefore re-exports
@@ -86,37 +111,37 @@ function(_darling_swift_dylib_map_compute out)
 	# links inside the build, which reach the overlay through that re-export, resolve the install name to the
 	# placeholder: the overlay cannot be a dependency of the targets it is built from.
 	set(placeholder "${CMAKE_BINARY_DIR}/src/external/foundation/libswiftFoundation_placeholder.dylib")
-	string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/libswiftFoundation.dylib:${placeholder} -Wl,-dylib_file,@rpath/libswiftFoundation.dylib:${placeholder}")
+	string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/libswiftFoundation.dylib:${placeholder}\" \"-Wl,-dylib_file,@rpath/libswiftFoundation.dylib:${placeholder}\"")
 
 	# CoreGraphics re-exports the CoreGraphics overlay in the same way (see the CoreGraphics CMakeLists.txt), so the
 	# overlay's install name resolves to CoreGraphics' placeholder inside the build. The overlay links CoreGraphics
 	# and cannot be a dependency of it.
 	set(cg_placeholder "${CMAKE_BINARY_DIR}/src/external/cocotron/CoreGraphics/libswiftCoreGraphics_placeholder.dylib")
-	string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/libswiftCoreGraphics.dylib:${cg_placeholder} -Wl,-dylib_file,@rpath/libswiftCoreGraphics.dylib:${cg_placeholder}")
+	string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/libswiftCoreGraphics.dylib:${cg_placeholder}\" \"-Wl,-dylib_file,@rpath/libswiftCoreGraphics.dylib:${cg_placeholder}\"")
 
 	# Network re-exports its Swift overlay in the same way.
 	set(network_placeholder "${CMAKE_BINARY_DIR}/src/frameworks/Network/libswiftNetwork_placeholder.dylib")
-	string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/libswiftNetwork.dylib:${network_placeholder} -Wl,-dylib_file,@rpath/libswiftNetwork.dylib:${network_placeholder}")
+	string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/libswiftNetwork.dylib:${network_placeholder}\" \"-Wl,-dylib_file,@rpath/libswiftNetwork.dylib:${network_placeholder}\"")
 
 	# CoreText re-exports the CoreText overlay in the same way (see the CoreText CMakeLists.txt), so the overlay's
 	# install name resolves to CoreText's placeholder inside the build. The overlay links CoreText and cannot be a
 	# dependency of it.
 	set(ct_placeholder "${CMAKE_BINARY_DIR}/src/external/cocotron/CoreText/libswiftCoreText_placeholder.dylib")
-	string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/libswiftCoreText.dylib:${ct_placeholder} -Wl,-dylib_file,@rpath/libswiftCoreText.dylib:${ct_placeholder}")
+	string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/libswiftCoreText.dylib:${ct_placeholder}\" \"-Wl,-dylib_file,@rpath/libswiftCoreText.dylib:${ct_placeholder}\"")
 
 	# AppKit re-exports the AppKit overlay in the same way (see the AppKit CMakeLists.txt), so the overlay's install
 	# name resolves to AppKit's placeholder inside the build. The overlay links AppKit and cannot be a dependency of
 	# it, which is also why libswiftAppKit.dylib is not in DARLING_SWIFT_GENERATED_DYLIBS: -dylib_file entries are
 	# matched in order, and the first one for an install name wins.
 	set(ak_placeholder "${CMAKE_BINARY_DIR}/src/external/cocotron/AppKit/libswiftAppKit_placeholder.dylib")
-	string(APPEND map " -Wl,-dylib_file,/usr/lib/swift/libswiftAppKit.dylib:${ak_placeholder} -Wl,-dylib_file,@rpath/libswiftAppKit.dylib:${ak_placeholder}")
+	string(APPEND map " \"-Wl,-dylib_file,/usr/lib/swift/libswiftAppKit.dylib:${ak_placeholder}\" \"-Wl,-dylib_file,@rpath/libswiftAppKit.dylib:${ak_placeholder}\"")
 
 	foreach(fw_name ${DARLING_SWIFT_FRAMEWORKS})
 		set(fw_binary "${DARLING_SWIFT_SOURCE_DIR}/${fw_name}.framework/Versions/A/${fw_name}")
 		if (NOT EXISTS "${fw_binary}")
 			set(fw_binary "${CMAKE_BINARY_DIR}/src/external/swift/${fw_name}.framework/Versions/A/${fw_name}")
 		endif()
-		string(APPEND map " -Wl,-dylib_file,/System/Library/Frameworks/${fw_name}.framework/Versions/A/${fw_name}:${fw_binary} -Wl,-dylib_file,@rpath/${fw_name}.framework/Versions/A/${fw_name}:${fw_binary} -Wl,-dylib_file,@rpath/${fw_name}.framework/${fw_name}:${fw_binary}")
+		string(APPEND map " \"-Wl,-dylib_file,/System/Library/Frameworks/${fw_name}.framework/Versions/A/${fw_name}:${fw_binary}\" \"-Wl,-dylib_file,@rpath/${fw_name}.framework/Versions/A/${fw_name}:${fw_binary}\" \"-Wl,-dylib_file,@rpath/${fw_name}.framework/${fw_name}:${fw_binary}\"")
 	endforeach()
 
 	set(${out} "${map}" PARENT_SCOPE)

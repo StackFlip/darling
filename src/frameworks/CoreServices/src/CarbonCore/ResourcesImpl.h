@@ -39,6 +39,7 @@ public:
 		ResType type;
 		std::string name;
 		ResAttributes attributes;
+		uint32_t mapEntry = 0;  // offset of the reference list entry in the map as read, 0 for a resource added since
 		std::vector<uint8_t> dataBacking;
 		Resources* parent;
 
@@ -74,8 +75,17 @@ private:
 	std::unordered_map<Handle, ResourceData*>& handleMap() { return m_handleMap; }
 
 	const std::string& file() const { return m_file; }
+	bool isResourceFork() const { return m_resourceFork; }
+	// The file whose resource fork this resource file stands for, when the fork was read from a file of another name (the launcher
+	// of classic programs opens a sidecar or a decoded copy for the application's own file), and the length of what was read. Empty
+	// and 0 for a resource file that is what it says it is.
+	const std::string& standsFor() const { return m_standsFor; }
+	void setStandsFor(const std::string& path) { m_standsFor = path; }
+	uint64_t forkLength() const { return m_forkLength; }
+	SInt8 openMode() const { return m_openMode; }
 
-	void save();
+	void addMissingResourcesFrom(Resources& fallback);
+	OSErr save();
 	void add(ResType type, ResID id, const char* name, Handle data);
 	void remove(Handle data);
 
@@ -86,6 +96,8 @@ private:
 	void loadResources(const uint8_t* mem, size_t length);
 protected:
 	std::string m_file;
+	std::string m_standsFor;
+	uint64_t m_forkLength = 0;
 	const bool m_resourceFork;
 	const SInt8 m_openMode;
 

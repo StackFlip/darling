@@ -21,6 +21,7 @@
 // containment queries. Expected values come from the documented behaviour
 // and were checked black-box on Mac OS X 10.14.4 (i386 and x86_64).
 
+#include <CarbonCore/MacMemory.h>
 #include <QD/QD.h>
 #include <stdio.h>
 #include <string.h>
@@ -194,6 +195,44 @@ int main(void)
 	InsetRgn(d, 2, 2);
 	check("InsetRgn of an L shape", PtInRgn(pt(2, 2), d) && PtInRgn(pt(2, 27), d) && PtInRgn(pt(27, 2), d) &&
 		!PtInRgn(pt(1, 5), d) && !PtInRgn(pt(15, 15), d) && !PtInRgn(pt(10, 10), d) && !PtInRgn(pt(12, 12), d));
+
+	// IsRegionRectangular: a region with no hole is rectangular, an empty one too (observed on Mac OS X 10.14.4).
+	SetEmptyRgn(a);
+	check("IsRegionRectangular of an empty region", IsRegionRectangular(a));
+	SetRectRgn(a, 10, 10, 30, 20);
+	check("IsRegionRectangular of a rectangle", IsRegionRectangular(a));
+	SetRectRgn(a, 0, 0, 30, 30);
+	SetRectRgn(c, 10, 10, 20, 20);
+	DiffRgn(a, c, d);
+	check("IsRegionRectangular of a frame is false", !IsRegionRectangular(d));
+	UnionRgn(a, c, d);
+	check("IsRegionRectangular of a rectangle with one inside it", IsRegionRectangular(d));
+	SetRectRgn(c, 30, 0, 60, 30);
+	UnionRgn(a, c, d);
+	check("IsRegionRectangular of two rectangles that make one", IsRegionRectangular(d));
+	SetRectRgn(c, 40, 40, 50, 50);
+	UnionRgn(a, c, d);
+	check("IsRegionRectangular of two apart is false", !IsRegionRectangular(d));
+
+	// QUIRK: the data of a region, which programs read to clip their own drawing: after rgnSize and rgnBBox of a region that is no
+	// rectangle come scan lines, each its vertical coordinate, the horizontal coordinates at which the area toggles and 0x7FFF, then a
+	// final 0x7FFF. Here a rectangle with a hole (see QDRegions.c; not compared with a Mac, whose handles hold other data).
+	{
+		static const short hole[] = {20, 10, 110, 0x7FFF, 30, 50, 90, 0x7FFF, 50, 50, 90, 0x7FFF, 70, 10, 110, 0x7FFF, 0x7FFF};
+		SetRectRgn(a, 10, 20, 110, 70);
+		check("rgnSize of a rectangle is 10", **(unsigned short **) a == 10);
+		SetRectRgn(c, 50, 30, 90, 50);
+		DiffRgn(a, c, d);
+		check("the data of a region", **(unsigned short **) d == 10 + sizeof hole &&
+			memcmp(*(char **) d + 10, hole, sizeof hole) == 0);
+		OffsetRgn(d, 1, 2);
+		check("the data of a moved region", (*(short **) d)[5] == 22 && (*(short **) d)[6] == 11);
+
+		// a copy of the data, as a program makes of a region with the Memory Manager, is a region again
+		Handle copy = (Handle) d;
+		check("HandToHand of a region", HandToHand(&copy) == noErr && EqualRgn((RgnHandle) copy, d));
+		DisposeHandle(copy);
+	}
 
 	DisposeRgn(a);
 	DisposeRgn(c);

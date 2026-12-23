@@ -28,6 +28,24 @@ server and its pid file is removed:
 python3 tests/launcher/stale-init-pid.py src/startup
 ```
 
+## Prefix commands
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/startup tests/launcher/marker.c src/startup/launcher-marker.c -o /tmp/marker-test
+/tmp/marker-test
+```
+
+covers what `darling prefix` decides with: a prefix made by an older launcher (the markers
+`prefix-state.h` knows, no marker file) is still a Darling prefix, a marker alone is enough for one
+that needs `prefix update`, an empty directory is a place for a new prefix and anything else is left
+alone; the marker is written once and read back (including a branch name with a quote or a backslash),
+a file the launcher does not understand stays present with no schema and is never overwritten, an
+unreadable one is reported as such rather than as "no marker", and nothing known renders as `null`
+instead of a guess. The removal behind `prefix delete` is exercised on a tree several levels deep with
+two links out of it: nothing outside the tree changes, a symbolic link or a file where a prefix should
+be is refused, the root itself and relative paths are refused, and a prefix another user owns is not
+this user's to remove.
+
 ## Overlay work directory
 
 ```sh
@@ -42,6 +60,26 @@ it are removed as links, directories without permissions of the user's own are r
 only overlayfs's root-only `work` and `index` directories (in an older launcher's work directory of root's, and in a
 `private` that holds nothing else), and leaves the contents of any other directory of root's named `<something>.workdir`.
 
+## Status
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/startup tests/launcher/status.c src/startup/launcher-status.c src/startup/launcher-mode.c -o /tmp/status-test
+/tmp/status-test
+python3 tests/launcher/status-json.py /tmp/status-test
+```
+
+covers `darling status`: the facts it is given render as one JSON document (fields present, values
+enumerated, strings escaped, an empty fact set still a document a caller can read), and the probes
+that gather them read what they say they read: a mode file and a pid file with a newline, a pid file
+without one, a value that is not a pid, a number in a line that has more in it, an absent file, a
+binary search path with the program in the first and the last directory, a binfmt_misc directory
+with and without a registered Mach-O handler (and with the `status`/`register` control files only),
+a boolean control that exists and one the kernel does not publish, a fat Mach-O header in both byte
+orders plus a thin file, a short file, a directory and a missing file, and the emulator backends
+beside the image (a `libdarling-<name>.so.bak` is not one). `status-json.py` then reads the document
+the test dumps with a real JSON parser and checks the fields a caller switches on, since the C test
+can only check the shape of the text.
+
 ## Modes
 
 ```sh
@@ -54,6 +92,18 @@ without uid 0 is refused), the mode selection (a privileged launcher ignores `DA
 prefix taken from the executable's path in the unprivileged modes only, the user name rules, the filesystem mode tried next when a prefix cannot be assembled without anyone to ask
 (overlayfs, then fuse-overlayfs where it runs, then the copy) and the process
 tree walk used by the non-root shutdown, and the namespace test that makes an unprivileged launcher refuse a container started in another mode.
+
+## A used prefix is not switched to copy mode by itself
+
+```sh
+sh tests/launcher/extract-fallback.sh src/startup/darling.c /tmp/fallback.inc
+cc -std=gnu11 -Wall -Wextra -D_GNU_SOURCE -Isrc/startup -I/tmp tests/launcher/fallback.c src/startup/launcher-mode.c -o /tmp/fallback-test
+/tmp/fallback-test
+```
+
+runs `chooseFsMode()`, cut out of `darling.c`, with and without a terminal on prefixes in a private
+directory, and checks when a prefix counts as used. Not covered: where `darling.c` asks that, the
+CMake registration and the server.
 
 Manual checks in an installed Darling (not part of the automated tests):
 
@@ -81,3 +131,14 @@ build/launcher-path-test
 covers how `darling open <file>...` and `darling <program-path>` name a host file in the guest: its real path (relative
 paths, `.`/`..` and symbolic links resolved, names kept byte for byte) under `/Volumes/SystemRoot`, `/` as
 `/Volumes/SystemRoot` itself, and `ENOENT` for a missing file or a dangling link.
+
+## Terminal forwarding
+
+```sh
+python3 tests/launcher/shell-loop.py src/startup/darling.c
+```
+
+compiles `shellLoop()` with the launcher's signal handler and runs it between pipes (the host terminal) and a pty (the
+guest), with a socket in shellspawn's place. Nothing may be lost: output to a non-blocking stdout or across window size
+changes, input while the guest is busy or blocked on its own output, and output still queued in the pty when the exit
+status arrives. A process left running that keeps writing must not keep the launcher.

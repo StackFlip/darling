@@ -28,9 +28,11 @@ typedef PixPatHandle QDPixPatHandle;
 // that uses a port as a record. The fields the record has that QuickDraw keeps elsewhere (the pattern fields, grafVars,
 // the colors as indices, the picture, region and polygon being saved) are not in step with it. After the record come the
 // 48 bytes that the Window Manager uses for the rest of a WindowRecord (a window of the Window Manager is a port that
-// has this record in front of the window's own state, so that a WindowPtr is a GrafPtr); QuickDraw does not look at them.
+// has this record in front of the window's own state, so that a WindowPtr is a GrafPtr), and 16 more for what a
+// DialogRecord has after its WindowRecord (the Dialog Manager's: items, textH, editField, editOpen, aDefItem);
+// QuickDraw does not look at them.
 #define QD_PORT_RECORD_SIZE 108
-#define QD_WINDOW_FIELDS_SIZE 48
+#define QD_WINDOW_FIELDS_SIZE 64
 
 struct QDPort {
 	struct __attribute__((packed, aligned(2))) {
@@ -38,7 +40,7 @@ struct QDPort {
 		PixMapHandle portPixMap;     // 2: the pixel map (the master pointer of pixMapPtr, or what SetPortPix gave)
 		short portVersion;           // 6: 0xC000 for a color port
 		Handle grafVars;             // 8
-		short chExtra;               // 12: extra space after each character, in whole pixels
+		short chExtra;               // 12: CharExtra's extra width of a character other than a space, over txSize, 4.12 fixed point
 		short fracHPen;              // 14: the fraction of the pen location, as an unsigned fixed-point 0..65535 stored signed
 		Rect portRect;               // 16
 		RgnHandle visRgn;            // 24: what of the port is visible: drawing is limited to it and to the clip
@@ -98,6 +100,9 @@ struct QDPort {
 	Boolean changed;        // a window port: QuickDraw drew into it since it was flushed
 	Boolean exposed;        // a window port: the program was given the address of its pixels, which it may write directly
 	uint64_t lastFlush;     // a window port: when it was flushed last (QDNow)
+	Ptr flushShadow;        // a window port: its pixels as they were at the periodic flush that found them changed, or NULL (_QDFlushDirtyPorts)
+	size_t flushShadowLength;
+	Boolean flushShadowValid; // flushShadow is what the last flush showed; any other flush, or new pixels, take that away
 	struct QDRegionRecording *rgnDef; // the region being defined with OpenRgn, or NULL
 	struct QDPolyRecording *polyDef; // the polygon being defined with OpenPoly, or NULL (QDPolygons.c)
 	GDHandle device;        // the graphics device of an offscreen world (QDDevices.c)
@@ -117,6 +122,11 @@ struct QDPort {
 	PixMapPtr ownPixMapPtr;  // the master pointer of ownBits.pixMap, for the Window Manager (_QDPortPixMap) while the port is redirected
 	Boolean deviceBorrowed; // the device is a screen's or one that the caller gave (noNewDevice): the port does not own it
 	CTabHandle ownedTable;  // the color table of an indexed world that the world made (a copy), freed with it, or NULL
+	void *callerRecord;     // the GrafPort or CGrafPort record in the program's storage that stands for this port (QDCallerPorts.c), or NULL
+	UInt32 textFlags;       // the port-local QD text rendering flags (QDSwapPortTextFlags)
+	Boolean textFlagsOverride; // textFlags overrides the application flags after the first port-specific change
+	Rect composeArea;       // a window port whose portBits is the screen: what QuickDraw drew since it was last composed into the screen's memory
+	                        // (QDWindowPortsComposeOnScreen), in the port's coordinates; empty when nothing
 };
 
 // The bytes of a row of `width` pixels of `pixelSize` bits (1, 2, 4, 8, 16 or 32) as the ports of this framework pad them: a row
@@ -125,14 +135,34 @@ static inline size_t QDPortRowBytes(size_t width, int pixelSize) {
 	return ((width * (size_t) pixelSize + 7) / 8 + 16) & ~(size_t) 15;
 }
 
+// The bytes of a row of the display's memory, `width` pixels of `pixelSize` bits (1, 2, 4, 8, 16 or 32), as the screen device's pixel map
+// describes it: rows of less than 8 bits a pixel are whole 16-bit words, the others are not padded. A window port that has the display's
+// memory as its pixels has the same row size (Inside Macintosh: Imaging With QuickDraw, "The PixMap Record"), so that a program may use the
+// row size of the main device for a window's pixels.
+static inline size_t QDScreenRowBytes(size_t width, int pixelSize) {
+	return pixelSize < 8 ? (width * (size_t) pixelSize + 15) / 16 * 2 : width * (size_t) (pixelSize / 8);
+}
+
 #define QD_HIDDEN __attribute__((visibility("hidden")))
 
-#define PORT_FROM(p) ((struct QDPort *) (p))
+// A port record that a program made in its own storage (OpenPort, OpenCPort: QDCallerPorts.c) stands for a port of this framework: the
+// address the program holds resolves to that port, with what the program wrote into its record taken over. Any other pointer is itself.
+QD_HIDDEN struct QDPort *QDPortResolve(const void *p);
+#define PORT_FROM(p) QDPortResolve(p)
 
 extern GrafPtr gCurrentPort;
 extern QDErr gQDError;
 
 QD_HIDDEN void QDPortInitState(struct QDPort *port);
+QD_HIDDEN Boolean QDTextShouldAntialias(const struct QDPort *port);
+// Forgets the address another layer gave the port (_QDPortSetProgramAddress)
+QD_HIDDEN void QDCallerPortsForgetPort(struct QDPort *port);
+// The record of a caller-storage port is brought up to date with the port (the port's state is the truth after a drawing call)
+QD_HIDDEN void QDCallerPortsPublish(void);
+// The address a program knows the port by: its own record when it made one with OpenPort or OpenCPort, else the port
+QD_HIDDEN GrafPtr QDPortAddress(struct QDPort *port);
+// The port whose GrafPort record (made by OpenPort) has its portBits at that address, or NULL
+QD_HIDDEN struct QDPort *QDPortFromBitsInRecord(const void *bits);
 // The window ports of a classic application are the main display\x27s memory (QDScreen.c)
 QD_HIDDEN void QDPortUpdateScreenMapping(struct QDPort *port);
 QD_HIDDEN void QDPortUnmapScreen(struct QDPort *port);
@@ -144,6 +174,7 @@ QD_HIDDEN size_t QDPortOriginSkip(const struct QDPort *port);
 QD_HIDDEN void QDPortDisposeState(struct QDPort *port);
 QD_HIDDEN struct QDPort *QDPortFromPixMap(const void *bits);
 QD_HIDDEN struct QDPort *QDPortFromPixMapHandle(PixMapHandle pm);
+QD_HIDDEN void _QDPortAdoptPixMap(struct QDPort *p, PixMapHandle pm);
 // Sets the pixel at x, y of the port (local coordinates of its pixel map) to the nearest color the map has, if the pixel is inside
 // the port's visible region and clip. For the drawing that has no Quartz context to go through (the maps of fewer than 16 bits).
 QD_HIDDEN void QDPortPlot(struct QDPort *p, int x, int y, RGBColor c);
@@ -173,6 +204,12 @@ QD_HIDDEN void QDBitmapFontClose(struct QDBitmapFont *f);
 QD_HIDDEN void QDBitmapFontGlyph(const struct QDBitmapFont *f, unsigned char c, struct QDBitmapGlyph *g);
 QD_HIDDEN Boolean QDBitmapGlyphBit(const struct QDBitmapFont *f, const struct QDBitmapGlyph *g, int column, int row);
 QD_HIDDEN short QDBitmapFontWidth(const struct QDBitmapFont *f, const unsigned char *text, short count);
+// Whether the port is a color port (CGrafPort): a GrafPort made by OpenPort or NewWindow is not.
+QD_HIDDEN Boolean QDPortIsColor(const struct QDPort *port);
+// Whether SetOutlinePreferred is on and the family has an outline font, which is then used instead of a bitmap font (QDFonts.c)
+QD_HIDDEN Boolean QDOutlineChosenFor(short familyID);
+// Forgets the table of font families, so that it is built again (QDFonts.c)
+QD_HIDDEN void QDFontFamiliesFlush(void);
 // Picture recording (QDRecord.inc): OpenCPicture / ClosePicture. These are internal to the framework, not exported.
 QD_HIDDEN void QDRecordColor(struct QDPort *p, Boolean fore, const RGBColor *c);
 QD_HIDDEN void QDRecordRect(struct QDPort *p, unsigned op, const Rect *r, const QDPattern *pat);
@@ -184,6 +221,18 @@ QD_HIDDEN void QDRecordComment(struct QDPort *p, short kind, short size, const v
 QD_HIDDEN void QDRegionSetRows(RgnHandle rgn, int top, int rows, const int (*runs)[4]);
 QD_HIDDEN Handle QDRecordOpen(const Rect *srcRect, Fixed hRes, Fixed vRes, short version);
 QD_HIDDEN void QDRecordClose(void);
+// What Picture Utilities (QDPictInfo.c) gather while a picture is played (QDPictures.c)
+struct QDPictStats;
+enum { kQDPictLine, kQDPictRect, kQDPictRRect, kQDPictOval, kQDPictArc, kQDPictBitMap, kQDPictPixMap };
+QD_HIDDEN void QDPictStatsColor(struct QDPictStats *s, RGBColor c);
+QD_HIDDEN void QDPictStatsShape(struct QDPictStats *s, int kind);
+QD_HIDDEN void QDPictStatsDepth(struct QDPictStats *s, short depth);
+QD_HIDDEN void QDPictStatsComment(struct QDPictStats *s, short kind);
+QD_HIDDEN void QDPictStatsText(struct QDPictStats *s, short font, Style face, short size);
+QD_HIDDEN void QDPictStatsFontName(struct QDPictStats *s, short font, const unsigned char *name);
+QD_HIDDEN void QDPictStatsHeader(struct QDPictStats *s, Fixed hRes, Fixed vRes, const Rect *source);
+// Plays the picture into a scratch world, telling s what it holds; returns pictureDataErr for one that cannot be played
+QD_HIDDEN QDErr QDPictPlayForStats(PicHandle pic, struct QDPictStats *s);
 QD_HIDDEN QDPixPatHandle QDPixPatNew(void);
 QD_HIDDEN QDPixPatHandle QDPixPatClone(QDPixPatHandle pp);
 QD_HIDDEN void QDPixPatDispose(QDPixPatHandle pp);
@@ -212,6 +261,12 @@ QD_HIDDEN void QDPortMoveOrigin(struct QDPort *port, short dh, short dv);
 QD_HIDDEN Boolean QDDisplayPixelFormat(PixMap *pm);
 // The color table of the main screen changed: what shows it is shown again (QDDevices.c).
 QD_HIDDEN void QDDeviceTableChanged(GDHandle gd);
+enum { kQDEntryProtected = 1, kQDEntryReserved = 2 };
+// whether the entry of the device's color table carries the mark (ProtectEntry, ReserveEntry)
+QD_HIDDEN Boolean _QDDeviceEntryMarked(GDHandle gd, long index, unsigned char mark);
+// Whether the BitMap is the one of the main screen when the screen has more than one bit a pixel (qd.screenBits): it has the base
+// address and the row size of the main device's pixel map. Then *screen is that pixel map (QDDevices.c).
+QD_HIDDEN Boolean _QDScreenPixMapOfBitMap(const BitMap *bits, PixMap *screen);
 // Window ports (QDDrawing.c): the ports that are shown on the screen, converted to another pixel format and flushed.
 QD_HIDDEN Boolean QDPortConvert(struct QDPort *port, const PixMap *format);
 QD_HIDDEN void QDWindowPortsConvert(const PixMap *format);
@@ -233,6 +288,16 @@ QD_HIDDEN CTabHandle QDCopyColorTable(CTabHandle source);
 // Test: tests/src/qd_hidden_pen.c
 static inline Boolean QDStdDrawingHidden(const struct QDPort *p) { return p->penVis < 0; }
 GDHandle GetMainDevice(void);
+Boolean _QDIsClassicEnvironment(void);
+void QDPortTakeScreenWrites(struct QDPort *p, const Rect *local);
+// Whether a window port's portBits is the screen's memory (_QDSetPortBitsAreScreen) with windows of the window system, whose pixels the
+// window ports keep in buffers of their own (QDPorts.c)
+QD_HIDDEN Boolean QDPortBitsAreScreenMemory(void);
+// What the windows show changed (one was moved, shown, hidden, put in front or behind, or closed): the screen's memory is composed again
+// from all of them (QDDrawing.c; the Window Manager calls it)
+void _QDWindowPortsShownChanged(void);
+OSStatus QDBeginCGContextIn(CGrafPtr inPort, CGContextRef *outContext, const Rect *area);
+void QDWindowPortsTakeScreenWrites(const char *screen, const char *before, size_t screenRowBytes, size_t depth, int left, int top, int right, int bottom);
 void SetCPixel(short h, short v, const RGBColor *c);
 void CopyBits(const BitMap *srcBits, const BitMap *dstBits, const Rect *srcRect, const Rect *dstRect,
 		short mode, RgnHandle maskRgn);

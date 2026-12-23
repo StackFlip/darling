@@ -15,6 +15,8 @@ int main(void)
 		{"hw.optional.arm64", 1},
 		{"hw.optional.floatingpoint", 1},
 		{"hw.optional.neon", 1},
+		{"hw.optional.armv8_crc32", 1},
+		{"hw.optional.armv8_1_atomics", 1},
 		{"hw.optional.arm.FEAT_LSE", 1},
 		{"hw.optional.arm.FEAT_CRC32", 1},
 		{"hw.optional.arm.FEAT_AES", 1},

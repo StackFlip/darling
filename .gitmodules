@@ -472,6 +472,10 @@
 	path = src/external/swift-cmark
 	url = https://github.com/darlinghq/swift-cmark.git
 	branch = release/6.3
+[submodule "src/external/swift-system"]
+	path = src/external/swift-system
+	url = https://github.com/apple/swift-system.git
+	branch = release/1.4.0
 [submodule "src/external/openal-soft"]
 	path = src/external/openal-soft
 	url = https://github.com/darlinghq/openal-soft.git
@@ -529,3 +533,32 @@
 [submodule "src/external/dynarmic"]
 	path = src/external/dynarmic
 	url = https://github.com/darlinghq/dynarmic.git
+[submodule "src/external/unar"]
+	path = src/external/unar
+	url = https://github.com/darlinghq/darling-unar.git
+[submodule "src/external/Quesa"]
+	path = src/external/Quesa
+	url = https://github.com/darlinghq/Quesa.git
+	branch = darling
+[submodule "src/external/tinyusdz"]
+	path = src/external/tinyusdz
+	url = https://github.com/darlinghq/darling-tinyusdz.git
+[submodule "src/external/swift-argument-parser"]
+	path = src/external/swift-argument-parser
+	url = https://github.com/darlinghq/swift-argument-parser.git
+	branch = release/1.5.1
+[submodule "src/external/swift-atomics"]
+	path = src/external/swift-atomics
+	url = https://github.com/darlinghq/swift-atomics.git
+	branch = darling
+[submodule "src/external/swift-async-algorithms"]
+	path = src/external/swift-async-algorithms
+	url = https://github.com/darlinghq/swift-async-algorithms.git
+	branch = darling
+[submodule "src/external/darling-ascript"]
+	path = src/external/darling-ascript
+	url = https://github.com/darlinghq/darling-ascript.git
+	branch = main
+[submodule "src/external/fluidsynth"]
+	path = src/external/fluidsynth
+	url = https://github.com/darlinghq/fluidsynth.git

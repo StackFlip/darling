@@ -44,13 +44,14 @@ typedef struct ComponentParameters
 #if __LP64__
 	UInt32 padding;
 #endif
+	// paramSize: the bytes of the arguments, without the ComponentInstance
 	// 64-bit platforms:
 	// params[0] is ComponentInstance
 	// params[1+] are arguments
 	//
 	// 32-bit platforms
-	// params[last] is ComponentInstance
-	// params[-last] are arguments in reverse order
+	// params[0 .. paramSize/4 - 1] are arguments in reverse order
+	// params[paramSize/4] is ComponentInstance
 	long params[1];
 } ComponentParameters;
 
@@ -130,6 +131,9 @@ typedef struct ExtComponentResource
 
 typedef ComponentResult (*ComponentRoutineProcPtr)(ComponentParameters* cp, Handle componentStorage);
 typedef ComponentRoutineProcPtr ComponentRoutineUPP;
+// The routine of a component function (a call on an instance), as the Component Manager of Classic called it
+typedef ComponentResult (*ComponentFunctionProcPtr)(void);
+typedef ComponentFunctionProcPtr ComponentFunctionUPP;
 
 #ifdef __cplusplus
 extern "C" {
@@ -155,6 +159,8 @@ ComponentResult InvokeComponentRoutineUPP(ComponentParameters* cp, Handle compon
 // procInfo says how a 68K or PowerPC routine of the Mixed Mode Manager takes them, and is not used: every parameter is
 // passed as a long.
 ComponentResult CallComponentFunction(ComponentParameters* params, ProcPtr func);
+// The Universal Interfaces' spelling of CallComponentFunction for a routine given as a UPP: the same call
+ComponentResult CallComponentUPP(ComponentParameters* params, ProcPtr func);
 ComponentResult CallComponentFunctionWithStorage(Handle storage, ComponentParameters* params, ProcPtr func);
 ComponentResult CallComponentFunctionWithStorageProcInfo(Handle storage, ComponentParameters* params, ProcPtr func,
 	ProcInfoType procInfo);
@@ -176,6 +182,18 @@ OSErr OpenADefaultComponent(OSType componentType, OSType componentSubType, Compo
 
 long CountComponentInstances(Component aComponent);
 OSErr CloseComponentResFile(ResFileRefNum refnum);
+
+// The value the Component Manager keeps for a component for its owner: 0 until set; for a Component it does not know,
+// GetComponentRefcon gives 0 and SetComponentRefcon does nothing
+long GetComponentRefcon(Component aComponent);
+void SetComponentRefcon(Component aComponent, long theRefcon);
+// Opens the resource file of a component and makes it current: its reference number, or -1 (and ResError) when there is none
+ResFileRefNum OpenComponentResFile(Component aComponent);
+// A copy of a resource of the component's file, to be disposed of by the caller
+OSErr GetComponentResource(Component aComponent, OSType resType, SInt16 resID, Handle* theResource);
+// A component function is called through the routine pointer itself, so that the UPP calls only convert the pointer
+ComponentFunctionUPP NewComponentFunctionUPP(ProcPtr userRoutine, ProcInfoType procInfo);
+void DisposeComponentFunctionUPP(ComponentFunctionUPP userUPP);
 
 // Apple private API
 Component GetComponentIDFromComponentInstance(ComponentInstance inst);

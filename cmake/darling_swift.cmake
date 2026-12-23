@@ -20,14 +20,15 @@
 #     [NATIVE_FLAGS <compile flags for NATIVE_SOURCES>]
 #     [LIBRARIES <extra link libraries/targets>]
 #     [INSTALL_NAME <name>]
-#     [FRAMEWORK])
+#     [FRAMEWORK | PRIVATE_FRAMEWORK])
 #
 # creates the target swift<Module> (libswift<Module>.dylib, install name /usr/lib/swift/libswift<Module>.dylib)
 # and the module <Module>.swiftmodule in ${DARLING_SWIFT_MODULE_DIR}/<arch> for overlays that import it.
 #
 # With FRAMEWORK the library is the binary of a framework instead (Combine): it is built as
 # <Module>.framework/Versions/A/<Module> in the current binary directory, has the install name
-# /System/Library/Frameworks/<Module>.framework/Versions/A/<Module> unless INSTALL_NAME is given, and is installed
+# in the public framework directory, or the private framework directory with PRIVATE_FRAMEWORK. INSTALL_NAME
+# can override the default binary name. The library is installed
 # with the Versions/Current and top-level symlinks. The target keeps the name swift<Module>. The module's
 # autolink entry names -lswift<Module>, so a libswift<Module>.dylib symlink to the binary is created next to it
 # (the directory every overlay already searches with -L).
@@ -176,12 +177,22 @@ function(_darling_swift_compile name out_var)
 		list(JOIN entries ",\n  " entries)
 		file(MAKE_DIRECTORY "${object_dir}")
 		_darling_swift_write_if_different("${map}" "{\n  ${entries}\n}\n")
+		# Large modules (SwiftUI has nearly a thousand sources) put the source list in a
+		# response file: a single recipe line over Linux's 128 KiB ~MAX_ARG_STRLEN makes
+		# the shell fail with "argument list too long" before swiftc even starts.
+		set(source_list "${CMAKE_CURRENT_BINARY_DIR}/swift-${name}-sources.rsp")
+		set(source_lines "")
+		foreach(src IN LISTS C_SOURCES)
+			# Quote every path: OpenSwiftUI has sources whose names contain spaces.
+			string(APPEND source_lines "\"${src}\"\n")
+		endforeach()
+		_darling_swift_write_if_different("${source_list}" "${source_lines}")
 		add_custom_command(
 			OUTPUT ${objects} "${C_MODULE}"
 			COMMAND "${SWIFT_COMPILER}" -c -no-whole-module-optimization -enable-batch-mode
 				-j "${DARLING_SWIFT_JOBS}" -output-file-map "${map}"
-				${C_SOURCES} ${C_COMMON} -emit-module -emit-module-path "${C_MODULE}"
-			DEPENDS ${C_SOURCES} ${C_DEPENDS} "${map}"
+				@${source_list} ${C_COMMON} -emit-module -emit-module-path "${C_MODULE}"
+			DEPENDS ${C_SOURCES} ${C_DEPENDS} "${map}" "${source_list}"
 			COMMENT "${C_COMMENT} (${DARLING_SWIFT_JOBS} jobs)"
 			${_DARLING_SWIFT_JOB_POOL}
 			VERBATIM
@@ -190,9 +201,13 @@ function(_darling_swift_compile name out_var)
 	else()
 		# The frontend is not told where the toolchain's macro plugins are (the driver passes that), so macros
 		# such as @TaskLocal would not expand.
+		# -Xfrontend is the driver's way of passing the option after it to the frontend; called directly, the
+		# frontend takes that option as it is and refuses -Xfrontend.
+		set(frontend_flags ${C_COMMON})
+		list(REMOVE_ITEM frontend_flags -Xfrontend)
 		add_custom_command(
 			OUTPUT "${C_OBJECT}" "${C_MODULE}"
-			COMMAND "${SWIFT_COMPILER}" -frontend -c ${C_SOURCES} ${C_COMMON}
+			COMMAND "${SWIFT_COMPILER}" -frontend -c ${C_SOURCES} ${frontend_flags}
 				-plugin-path "${SWIFT_TOOLCHAIN_USR}/lib/swift/host/plugins"
 				-emit-module-path "${C_MODULE}" -o "${C_OBJECT}"
 			DEPENDS ${C_SOURCES} ${C_DEPENDS}
@@ -235,7 +250,7 @@ function(add_darling_swift_object module)
 			COMMON
 				-target "${arch}-apple-macosx${DARLING_SWIFT_DEPLOYMENT_TARGET}"
 				-sdk "${DARLING_SWIFT_SDK}" -resource-dir "${resource_dir}"
-				-I "${DARLING_SWIFT_STDLIB_MODULES}" -I "${module_dir}"
+				-I "${module_dir}" -I "${DARLING_SWIFT_STDLIB_MODULES}"
 				-module-cache-path "${DARLING_SWIFT_MODULE_CACHE}"
 				-swift-version 5 -module-name "${module}" -parse-as-library -O
 				${DARLING_SWIFT_SDK_SUBFRAMEWORKS}
@@ -250,7 +265,7 @@ function(add_darling_swift_object module)
 endfunction()
 
 function(add_darling_swift_library module)
-	cmake_parse_arguments(SWIFTLIB "FRAMEWORK" "INSTALL_NAME" "SOURCES;FLAGS;MODULES;WEAK_MODULES;OBJECTS;LINK_FLAGS;NATIVE_SOURCES;NATIVE_FLAGS;LIBRARIES" ${ARGN})
+	cmake_parse_arguments(SWIFTLIB "FRAMEWORK;PRIVATE_FRAMEWORK;NO_LIBRARY_EVOLUTION" "INSTALL_NAME" "SOURCES;FLAGS;MODULES;WEAK_MODULES;OBJECTS;LINK_FLAGS;NATIVE_SOURCES;NATIVE_FLAGS;LIBRARIES" ${ARGN})
 
 	if (NOT SWIFT_TOOLCHAIN_FOUND)
 		message(FATAL_ERROR "add_darling_swift_library(${module}) needs the Swift toolchain")
@@ -285,6 +300,12 @@ function(add_darling_swift_library module)
 	# Library evolution matches Apple's overlays, so binaries built against the macOS SDK use the same access
 	# patterns. The platform-neutral SwiftStdlib availability names are what the overlay sources use for the
 	# stdlib's release versions.
+	# NO_LIBRARY_EVOLUTION is for a library built from open-source code whose symbols must match a non-resilient build
+	# (no dispatch thunks, enum case or class metadata-base symbols).
+	set(evolution_flags -enable-library-evolution)
+	if (SWIFTLIB_NO_LIBRARY_EVOLUTION)
+		set(evolution_flags)
+	endif()
 	_darling_swift_archs(swift_archs)
 	foreach(arch IN LISTS swift_archs)
 		_darling_swift_cpu_flags(cpu_flags ${arch})
@@ -300,10 +321,10 @@ function(add_darling_swift_library module)
 			COMMON
 				-target "${arch}-apple-macosx${DARLING_SWIFT_DEPLOYMENT_TARGET}"
 				-sdk "${DARLING_SWIFT_SDK}" -resource-dir "${resource_dir}"
-				-I "${DARLING_SWIFT_STDLIB_MODULES}" -I "${module_dir}"
+				-I "${module_dir}" -I "${DARLING_SWIFT_STDLIB_MODULES}"
 				-module-cache-path "${DARLING_SWIFT_MODULE_CACHE}"
 				-swift-version 5 -module-name "${module}" -module-link-name "swift${module}" -autolink-force-load
-				-enable-library-evolution -parse-as-library -O
+				${evolution_flags} -parse-as-library -O
 				-define-availability "SwiftStdlib 5.7:macOS 13.0"
 				${DARLING_SWIFT_SDK_SUBFRAMEWORKS}
 				${cpu_flags}
@@ -314,10 +335,16 @@ function(add_darling_swift_library module)
 	_darling_swift_fat_objects("swift${module}" objects objects ${swift_archs})
 	set_source_files_properties(${objects} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
+	if (SWIFTLIB_PRIVATE_FRAMEWORK)
+		set(SWIFTLIB_FRAMEWORK TRUE)
+		set(framework_path "/System/Library/PrivateFrameworks/${module}.framework")
+	elseif (SWIFTLIB_FRAMEWORK)
+		set(framework_path "/System/Library/Frameworks/${module}.framework")
+	endif()
 	if (SWIFTLIB_INSTALL_NAME)
 		set(DYLIB_INSTALL_NAME "${SWIFTLIB_INSTALL_NAME}")
 	elseif (SWIFTLIB_FRAMEWORK)
-		set(DYLIB_INSTALL_NAME "/System/Library/Frameworks/${module}.framework/Versions/A/${module}")
+		set(DYLIB_INSTALL_NAME "${framework_path}/Versions/A/${module}")
 	else()
 		set(DYLIB_INSTALL_NAME "/usr/lib/swift/libswift${module}.dylib")
 	endif()
@@ -357,7 +384,7 @@ function(add_darling_swift_library module)
 		" -mmacosx-version-min=${DARLING_SWIFT_DEPLOYMENT_TARGET}")
 	# The objects' autolink entries name the runtime and the overlays this one imports.
 	set_property(TARGET swift${module} APPEND_STRING PROPERTY LINK_FLAGS
-		" -Wl,-L,${DARLING_SWIFT_RUNTIME_DIR} -Wl,-L,${CMAKE_CURRENT_BINARY_DIR}")
+		" -Wl,-L,\"${DARLING_SWIFT_RUNTIME_DIR}\" -Wl,-L,\"${CMAKE_CURRENT_BINARY_DIR}\"")
 	target_link_libraries(swift${module} system objc "${DARLING_SWIFT_RUNTIME_DIR}/libswiftCore.dylib"
 		${module_libs} ${SWIFTLIB_LIBRARIES})
 	foreach(dep IN LISTS SWIFTLIB_MODULES SWIFTLIB_WEAK_MODULES)
@@ -371,7 +398,10 @@ function(add_darling_swift_library module)
 		set_property(TARGET swift${module} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-weak-lswift${dep}")
 	endforeach()
 	if (SWIFTLIB_FRAMEWORK)
-		set(framework_root "libexec/darling/System/Library/Frameworks/${module}.framework")
+		set(framework_root "libexec/darling${framework_path}")
+		if (DYLIB_INSTALL_NAME MATCHES "^(/.+\\.framework)/Versions/A/${module}$")
+			set(framework_root "libexec/darling${CMAKE_MATCH_1}")
+		endif()
 		install(TARGETS swift${module} DESTINATION "${framework_root}/Versions/A")
 		InstallSymlink(A "${CMAKE_INSTALL_PREFIX}/${framework_root}/Versions/Current")
 		InstallSymlink("Versions/Current/${module}" "${CMAKE_INSTALL_PREFIX}/${framework_root}/${module}")

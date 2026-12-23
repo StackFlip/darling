@@ -1,13 +1,19 @@
 include(swift_dylib_map)
 
 FUNCTION(use_ld64 target)
+	# CMAKE_SKIP_RPATH does not hold on the first configure: project() replaces it with CMake's cached default.
+	set_property(TARGET ${target} PROPERTY SKIP_BUILD_RPATH TRUE)
+
 	foreach(xsim_lib libxsim_kernel libxsim_process libxsim_mk_timer libxsim_remap)
-		set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dylib_file,/usr/lib/system/${xsim_lib}.dylib:${CMAKE_BINARY_DIR}/xsim-link-stubs/${xsim_lib}.dylib")
+		set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " \"-Wl,-dylib_file,/usr/lib/system/${xsim_lib}.dylib:${CMAKE_BINARY_DIR}/xsim-link-stubs/${xsim_lib}.dylib\"")
 	endforeach()
 	set_property(TARGET ${target} APPEND_STRING PROPERTY
-		LINK_FLAGS " -fuse-ld=${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/ld64/src/${APPLE_TARGET_TRIPLET_PRIMARY}-ld ")
+		LINK_FLAGS " \"-fuse-ld=${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/ld64/src/${APPLE_TARGET_TRIPLET_PRIMARY}-ld\" ")
 
 	add_swift_dylib_map(${target})
+
+	# The flags below are one command line string: escape the spaces of the build directory in it
+	string(REPLACE " " "\\ " CMAKE_BINARY_DIR "${CMAKE_BINARY_DIR}")
 
 	if (COMPONENT_gui)
 		set(COCOTRON_FW_PATH "${CMAKE_BINARY_DIR}/src/external/cocotron")
@@ -22,6 +28,7 @@ FUNCTION(use_ld64 target)
 -B ${CMAKE_BINARY_DIR}/src/external/cctools-port/cctools/misc/ \
 -target ${APPLE_TARGET_TRIPLET_PRIMARY} -Wl,-Z \
 -Wl,-sdk_version,${CMAKE_OSX_DEPLOYMENT_TARGET} \
+-Wl,-no_warn_inits \
 -Wl,-dylib_file,/usr/lib/system/libsystem_c.dylib:${CMAKE_BINARY_DIR}/src/external/libc/libsystem_c_firstpass.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_darwin.dylib:${CMAKE_BINARY_DIR}/src/external/libc/libdarwin/libsystem_darwin.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_kernel.dylib:${CMAKE_BINARY_DIR}/src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel_firstpass.dylib \
@@ -38,6 +45,7 @@ FUNCTION(use_ld64 target)
 -Wl,-dylib_file,/usr/lib/system/libremovefile.dylib:${CMAKE_BINARY_DIR}/src/external/removefile/libremovefile.dylib \
 -Wl,-dylib_file,/usr/lib/system/libcopyfile.dylib:${CMAKE_BINARY_DIR}/src/external/copyfile/libcopyfile.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_coreservices.dylib:${CMAKE_BINARY_DIR}/src/libsystem_coreservices/libsystem_coreservices.dylib \
+-Wl,-dylib_file,/usr/lib/system/libsystem_containermanager.dylib:${CMAKE_BINARY_DIR}/src/external/libsystem/containermanager/libsystem_containermanager.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_featureflags.dylib:${CMAKE_BINARY_DIR}/src/libsystem_featureflags/libsystem_featureflags.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_eligibility.dylib:${CMAKE_BINARY_DIR}/src/libsystem_eligibility/libsystem_eligibility.dylib \
 -Wl,-dylib_file,/usr/lib/system/libsystem_notify.dylib:${CMAKE_BINARY_DIR}/src/external/libnotify/libsystem_notify_firstpass.dylib \
@@ -76,6 +84,7 @@ FUNCTION(use_ld64 target)
 -Wl,-dylib_file,/usr/lib/libbsm.0.dylib:${CMAKE_BINARY_DIR}/src/external/bsm/libbsm.0.dylib \
 -Wl,-dylib_file,/usr/lib/libauto.dylib:${CMAKE_BINARY_DIR}/src/external/libauto/libauto.dylib \
 -Wl,-dylib_file,/usr/lib/libxar.1.dylib:${CMAKE_BINARY_DIR}/src/external/xar/libxar.1.dylib \
+-Wl,-dylib_file,/usr/lib/libCoreEntitlements.dylib:${CMAKE_BINARY_DIR}/src/libCoreEntitlements/libCoreEntitlements.dylib \
 -Wl,-dylib_file,/usr/lib/libsqlite3.0.dylib:${CMAKE_BINARY_DIR}/src/external/sqlite/libsqlite3.0.dylib \
 -Wl,-dylib_file,/System/Library/Frameworks/CryptoTokenKit.framework/Versions/A/CryptoTokenKit:${CMAKE_BINARY_DIR}/src/frameworks/CryptoTokenKit/CryptoTokenKit \
 -Wl,-dylib_file,/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit:${CMAKE_BINARY_DIR}/src/external/IOKitUser/IOKit \
@@ -86,6 +95,7 @@ FUNCTION(use_ld64 target)
 -Wl,-dylib_file,/usr/lib/native/libGL.dylib:${CMAKE_BINARY_DIR}/src/native/libGL.dylib \
 -Wl,-dylib_file,/System/Library/Frameworks/OpenGL.framework/Versions/A/Libraries/libGLU.dylib:${CMAKE_BINARY_DIR}/src/native/libGLU.dylib \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage:${CMAKE_BINARY_DIR}/src/frameworks/CoreImage/CoreImage \
+-Wl,-dylib_file,/System/Library/Frameworks/_LocationEssentials.framework/Versions/A/_LocationEssentials:${CMAKE_BINARY_DIR}/src/frameworks/CoreLocation/_LocationEssentials/_LocationEssentials \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/FSEvents:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/FSEvents/FSEvents \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/LaunchServices:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/LaunchServices/LaunchServices \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/CarbonCore.framework/Versions/A/CarbonCore:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/CarbonCore/CarbonCore \
@@ -95,6 +105,9 @@ FUNCTION(use_ld64 target)
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Metadata:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/Metadata/Metadata \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/SearchKit.framework/Versions/A/SearchKit:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/SearchKit/SearchKit \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/SharedFileList.framework/Versions/A/SharedFileList:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/SharedFileList/SharedFileList \
+-Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/WebServicesCore.framework/Versions/A/WebServicesCore:${CMAKE_BINARY_DIR}/src/frameworks/CoreServices/src/WebServicesCore/WebServicesCore \
+-Wl,-dylib_file,/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/vecLib:${CMAKE_BINARY_DIR}/src/frameworks/Accelerate/vecLib/vecLib \
+-Wl,-dylib_file,/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vImage.framework/Versions/A/vImage:${CMAKE_BINARY_DIR}/src/frameworks/Accelerate/vImage/vImage \
 -Wl,-dylib_file,/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libvMisc.dylib\
 :${CMAKE_BINARY_DIR}/src/frameworks/Accelerate/vecLib/vMisc/libvMisc.dylib \
 -Wl,-dylib_file,/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libvDSP.dylib\
@@ -167,6 +180,7 @@ FUNCTION(use_ld64 target)
 -Wl,-dylib_file,/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/SpeechRecognition.framework/Versions/A/SpeechRecognition:${CMAKE_BINARY_DIR}/src/frameworks/Carbon/SpeechRecognition/SpeechRecognition \
 -Wl,-dylib_file,/System/Library/Frameworks/CoreData.framework/Versions/A/CoreData:${COCOTRON_FW_PATH}/CoreData/CoreData \
 -Wl,-dylib_file,/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore:${COCOTRON_FW_PATH}/QuartzCore/QuartzCore \
+-Wl,-dylib_file,/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit:${COCOTRON_FW_PATH}/AppKit/AppKit \
 -Wl,-dylib_file,/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL:${CMAKE_BINARY_DIR}/src/frameworks/OpenGL/OpenGL \
 -Wl,-dylib_file,/System/Library/PrivateFrameworks/Onyx2D.framework/Versions/A/Onyx2D:${CMAKE_BINARY_DIR}/src/external/cocotron/Onyx2D/Onyx2D \
 -Wl,-dylib_file,/System/Library/PrivateFrameworks/CollectionViewCore.framework/Versions/A/CollectionViewCore:${CMAKE_BINARY_DIR}/src/external/cocotron/CollectionViewCore/CollectionViewCore \
@@ -215,5 +229,5 @@ ENDFUNCTION(use_ld64)
 
 function(reexport reexporter reexportee reexportee_output)
 	add_dependencies(${reexporter} ${reexportee})
-	set_property(TARGET ${reexporter} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-reexport_library,${reexportee_output} ")
+	set_property(TARGET ${reexporter} APPEND_STRING PROPERTY LINK_FLAGS " \"-Wl,-reexport_library,${reexportee_output}\" ")
 endfunction(reexport)

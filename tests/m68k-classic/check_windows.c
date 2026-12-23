@@ -10,14 +10,17 @@
 #include <sched.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 
 #include "classic_be.h"
 #include "classic_glue.h"
 #include "classic_grafport.h"
+#include "classic_mem.h"
+#include "classic_zone.h"
 #include "classic_test.h"
 #include "classic_windows.h"
 
-enum { LOW_AT = 0x30000000, RECORD = 156, KIND = 108, HILITED = 111, NEXT = 144, REF_CON = 152, EVENT = 16, UPDATE_EVT = 6, ACTIVATE_EVT = 8, MOUSE_DOWN_EVT = 1 };
+enum { LOW_AT = 0x30000000, RECORD = 156, KIND = 108, HILITED = 111, DEF_PROC = 126, NEXT = 144, REF_CON = 152, EVENT = 16, UPDATE_EVT = 6, ACTIVATE_EVT = 8, MOUSE_DOWN_EVT = 1 };
 
 static uint8_t *low;
 static size_t low_used;
@@ -40,6 +43,21 @@ static uint8_t event_got;
 /* The table's allocations, which --wrap=realloc routes here (CMakeLists.txt): the test makes the next one fail */
 void *__real_realloc(void *p, size_t size);
 static int fail_realloc;
+
+int __real_gettimeofday(struct timeval *tv, void *tz);
+static int fake_clock;
+static uint64_t fake_time_us;
+
+int __wrap_gettimeofday(struct timeval *tv, void *tz)
+{
+	if (!fake_clock)
+		return __real_gettimeofday(tv, tz);
+	if (tv) {
+		tv->tv_sec = (time_t)(fake_time_us / 1000000u);
+		tv->tv_usec = (suseconds_t)(fake_time_us % 1000000u);
+	}
+	return 0;
+}
 
 /* The table's lock, which --wrap=pthread_mutex_lock and --wrap=pthread_mutex_unlock route here: how deep the calling thread is in locks */
 int __real_pthread_mutex_lock(pthread_mutex_t *m);
@@ -73,6 +91,23 @@ static uint8_t *carve(size_t size)
 
 	low_used += (size + 15) & ~(size_t)15;
 	return p;
+}
+
+/* The classic Memory Manager's handles, which the default auxiliary window record is made of: a master pointer and a block below 4 GiB */
+static unsigned handles_made;
+
+void *classic_NewHandleClear(int32_t size)
+{
+	uint8_t **h = (uint8_t **)carve(sizeof(uint8_t *));
+
+	*h = carve((size_t)size);
+	handles_made++;
+	return h;
+}
+
+void classic_DisposeHandle(void *h)
+{
+	(void)h;
 }
 
 /* a window of Darling's: a record that the pattern of its id fills */
@@ -132,9 +167,28 @@ static void *mock_GetNewCWindow(int16_t id, void *storage, void *behind)
 }
 
 static void mock_SetClassicWindowDefinitions(void *r) { resolver = (resolver_fn)r; }
-static void *mock_GetResource(uint32_t type, int16_t id) { static uint8_t master[4]; (void)type; (void)id; classic_put32(master, 0x00100000u); return master; }
+/* a 'WIND' resource is a record whose definition ID is wind_proc, any other resource is code at 1 MB */
+static uint8_t *wind_record;
+static uint32_t wdef_handle;  /* the handle of the last 'WDEF' asked for */
+static void *mock_GetResource(uint32_t type, int16_t id)
+{
+	static uint8_t master[4], wind_master[4];
+
+	(void)id;
+	if (type == 0x57494E44 && wind_record) {
+		classic_put32(wind_master, (uint32_t)(uintptr_t)wind_record);
+		return wind_master;
+	}
+	classic_put32(master, 0x00100000u);
+	if (type == 0x57444546)
+		wdef_handle = (uint32_t)(uintptr_t)master;
+	return master;
+}
 static void mock_HLock(void *h) { (void)h; }
 static void mock_HNoPurge(void *h) { (void)h; }
+/* the program of this test has no zone of its own: resource handles are Darling's */
+struct classic_mem *classic_mem_peek(void) { return NULL; }
+uint32_t classic_zone_deref(const struct classic_zone *z, uint32_t h) { (void)z; (void)h; return 0; }
 
 static const char *mock_call68k(void *ctx, uint32_t proc, uint32_t proc_info, const uint32_t *args, const struct classic_cb_buf *bufs, unsigned nbufs,
 	uint32_t *result)
@@ -168,8 +222,38 @@ static void mock_SetWRefCon(void *window, int32_t ref_con)
 }
 
 /* Carbon has no CloseWindow: a name the Toolbox images do not have gives a routine that does nothing, after saying so (cfm_native_m68k.c) */
+/* The window list observer that classic_windows_bind gives to HIToolbox */
+static void *list_observer;
+static void mock_SetWindowListObserver(void *observer) { list_observer = observer; }
+
 static unsigned unresolved;
 static void unresolved_import(void) { unresolved++; }
+
+/* Classic screen state (HIToolbox ClassicScreen.c) and event-wait counters driven by test_idle_wait */
+static uint8_t mock_screen_on, mock_screen_check, mock_screen_repaint, mock_qd_flush;
+static unsigned gne_calls, wne_calls;
+static int16_t last_wne_mask;
+static int32_t last_wne_sleep;
+static void *last_wne_rgn;
+static uint64_t wne_advance_us;
+
+static uint8_t mock__HIClassicScreenOn(void) { return mock_screen_on; }
+static uint8_t mock__HIClassicScreenCheck(void) { return mock_screen_check; }
+static uint8_t mock__HIClassicScreenRepaintChanged(void) { return mock_screen_repaint; }
+static void mock__HIClassicScreenAcceptBlock(void) { }
+static uint8_t mock__QDFlushChangedPorts(void) { return mock_qd_flush; }
+static uint8_t mock__QDWindowPortsComposeOnScreen(void) { return 0; }
+
+/* what classic_windows.c told the Window Manager about a definition of the application's own (_HIWindowSetProgramDefinition) */
+static void *own_def_window;
+static int own_def_value = -1;
+static unsigned own_def_calls;
+static void mock__HIWindowSetProgramDefinition(void *window, uint8_t own)
+{
+	own_def_window = window;
+	own_def_value = own;
+	own_def_calls++;
+}
 
 static uint8_t give_event(int16_t mask, void *event)
 {
@@ -179,8 +263,21 @@ static uint8_t give_event(int16_t mask, void *event)
 	return event_got;
 }
 
-static uint8_t mock_GetNextEvent(int16_t mask, void *event) { return give_event(mask, event); }
-static uint8_t mock_WaitNextEvent(int16_t mask, void *event, int32_t sleep, void *rgn) { (void)sleep; (void)rgn; return give_event(mask, event); }
+static uint8_t mock_GetNextEvent(int16_t mask, void *event)
+{
+	gne_calls++;
+	return give_event(mask, event);
+}
+
+static uint8_t mock_WaitNextEvent(int16_t mask, void *event, int32_t sleep, void *rgn)
+{
+	wne_calls++;
+	last_wne_mask = mask;
+	last_wne_sleep = sleep;
+	last_wne_rgn = rgn;
+	fake_time_us += wne_advance_us;
+	return give_event(mask, event);
+}
 static void *mock_FrontWindow(void) { return front; }
 
 static int16_t mock_FindWindow(uint32_t where, void *slot)
@@ -196,7 +293,10 @@ void (*classic_glue_import(const char *name))(void)
 	static const struct { const char *n; void (*f)(void); } t[] = {
 #define E(n) { #n, (void (*)(void))mock_##n }
 		E(NewWindow), E(GetNewWindow), E(NewCWindow), E(GetNewCWindow), E(DisposeWindow), E(SetWindowKind), E(SetWRefCon), E(GetNextEvent), E(WaitNextEvent), E(FrontWindow), E(FindWindow), E(GetResource), E(HLock), E(HNoPurge),
-		{ "_HISetClassicWindowDefinitions", (void (*)(void))mock_SetClassicWindowDefinitions } };
+		E(_HIClassicScreenOn), E(_HIClassicScreenCheck), E(_HIClassicScreenRepaintChanged), E(_HIClassicScreenAcceptBlock), E(_QDFlushChangedPorts),
+		E(_QDWindowPortsComposeOnScreen), E(_HIWindowSetProgramDefinition),
+		{ "_HISetClassicWindowDefinitions", (void (*)(void))mock_SetClassicWindowDefinitions },
+		{ "_HISetWindowListObserver", (void (*)(void))mock_SetWindowListObserver } };
 	size_t i;
 
 	for (i = 0; i < sizeof t / sizeof t[0]; i++)
@@ -231,6 +331,167 @@ static void set_event(uint16_t what, const void *message)
 	classic_put16(next_event, what);
 	classic_put32(next_event + 2, g(message));
 	event_got = 1;
+}
+
+static void reset_idle_counters(void)
+{
+	gne_calls = 0;
+	wne_calls = 0;
+	last_wne_mask = 0;
+	last_wne_sleep = -1;
+	last_wne_rgn = (void *)(uintptr_t)0x1;
+}
+
+static void poll_empty(unsigned n, uint64_t step_us, int16_t mask, uint8_t *event)
+{
+	unsigned i;
+
+	for (i = 0; i < n; i++) {
+		fake_time_us += step_us;
+		classic_GetNextEvent(mask, event);
+	}
+}
+
+static void test_idle_wait(uint8_t *iw, uint8_t *is, uint8_t *event)
+{
+	struct timeval now_tv;
+
+	__real_gettimeofday(&now_tv, NULL);
+	fake_time_us = (uint64_t)now_tv.tv_sec * 1000000ULL + (uint64_t)now_tv.tv_usec + 100000ULL;
+	fake_clock = 1;
+	event_got = 0;
+	mock_screen_on = 0;
+	mock_screen_check = 0;
+	mock_screen_repaint = 0;
+	mock_qd_flush = 0;
+	wne_advance_us = 0;
+
+	/* 1. Classic screen off: fast empty polls stay on GetNextEvent */
+	reset_idle_counters();
+	poll_empty(12, 1000, 0xFFFF, event);
+	CHECK("idle-wait: classic screen off never uses WaitNextEvent", gne_calls == 12 && wne_calls == 0);
+
+	/* 2. Classic screen on: initial gap + 7 fast polls use GetNextEvent, 8th fast poll enters WaitNextEvent(sleep=2, NULL) */
+	mock_screen_on = 1;
+	fake_time_us += 30000;
+	reset_idle_counters();
+	poll_empty(8, 1000, 0xFFFF, event);
+	CHECK("idle-wait: gap plus first 7 fast empty polls stay on GetNextEvent", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0x001F, event);
+	CHECK("idle-wait: 8th consecutive fast empty poll switches to WaitNextEvent(2 ticks, NULL)",
+		gne_calls == 8 && wne_calls == 1 && last_wne_mask == 0x001F && last_wne_sleep == 2 && last_wne_rgn == NULL);
+
+	/* Post-WaitNextEvent monotonic_ns refresh: sleeping 33 ms inside WaitNextEvent still stays idle on the next fast poll */
+	wne_advance_us = 33000;
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: WaitNextEvent duration does not count as program work between polls", gne_calls == 8 && wne_calls == 3);
+	wne_advance_us = 0;
+
+	/* 3. Event arrival resets idle_polls and still translates UPDATE_EVT window alias */
+	next_window = iw;
+	classic_NewWindow(is, NULL, NULL, 1, 0, NULL, 1, 0);
+	set_event(UPDATE_EVT, iw);
+	memset(event, 0, EVENT);
+	fake_time_us += 1000;
+	CHECK("idle-wait: WaitNextEvent return still maps update event storage",
+		classic_GetNextEvent(0xFFFF, event) == 1 && wne_calls == 4 && classic_get32(event + 2) == g(is));
+	event_got = 0;
+	reset_idle_counters();
+	poll_empty(5, 1000, 0xFFFF, event);
+	set_event(MOUSE_DOWN_EVT, iw);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	event_got = 0;
+	poll_empty(7, 1000, 0xFFFF, event);
+	CHECK("idle-wait: non-zero event on either branch resets idle count for 7 fast polls", gne_calls == 13 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: 8th fast empty poll after event re-enters WaitNextEvent", gne_calls == 13 && wne_calls == 1);
+
+	/* 4. Busy-time threshold boundary: >= 20000 us resets, 19999 us counts as fast */
+	reset_idle_counters();
+	fake_time_us += 20000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: exact 20 ms gap resets idle count to GetNextEvent", gne_calls == 1 && wne_calls == 0);
+	poll_empty(7, 19999, 0xFFFF, event);
+	CHECK("idle-wait: 7 polls at 19999 us stay on GetNextEvent", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 19999;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: 8th poll at 19999 us enters WaitNextEvent", gne_calls == 8 && wne_calls == 1);
+
+	/* 5. Screen changes via _HIClassicScreenCheck, _HIClassicScreenRepaintChanged, and _QDFlushChangedPorts reset idle_polls */
+	mock_screen_check = 1;
+	classic_screen_before();
+	mock_screen_check = 0;
+	classic_screen_after();
+	reset_idle_counters();
+	poll_empty(8, 1000, 0xFFFF, event);
+	CHECK("idle-wait: _HIClassicScreenCheck resets idle count", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: re-enters WaitNextEvent after _HIClassicScreenCheck reset", gne_calls == 8 && wne_calls == 1);
+
+	mock_screen_repaint = 1;
+	classic_screen_before();
+	classic_screen_after();
+	mock_screen_repaint = 0;
+	reset_idle_counters();
+	poll_empty(8, 1000, 0xFFFF, event);
+	CHECK("idle-wait: _HIClassicScreenRepaintChanged resets idle count", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: re-enters WaitNextEvent after _HIClassicScreenRepaintChanged reset", gne_calls == 8 && wne_calls == 1);
+
+	mock_qd_flush = 1;
+	classic_screen_before();
+	classic_screen_after();
+	mock_qd_flush = 0;
+	reset_idle_counters();
+	poll_empty(8, 1000, 0xFFFF, event);
+	CHECK("idle-wait: _QDFlushChangedPorts resets idle count", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: re-enters WaitNextEvent after _QDFlushChangedPorts reset", gne_calls == 8 && wne_calls == 1);
+
+	/* 6. Nested screen_before/after does not read or paint the block until outermost depth 0 */
+	classic_screen_before();
+	mock_screen_check = 1;
+	classic_screen_before();
+	mock_screen_check = 0;
+	mock_screen_repaint = 1;
+	mock_qd_flush = 1;
+	classic_screen_after();
+	mock_screen_repaint = 0;
+	mock_qd_flush = 0;
+	classic_screen_after();
+	reset_idle_counters();
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: nested screen check/flush does not reset WaitNextEvent", gne_calls == 0 && wne_calls == 1);
+
+	/* 7. Disabling classic screen clears idle state so re-enabling needs 8 fresh fast polls */
+	mock_screen_on = 0;
+	reset_idle_counters();
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: disabling classic screen returns immediately to GetNextEvent", gne_calls == 1 && wne_calls == 0);
+	mock_screen_on = 1;
+	poll_empty(7, 1000, 0xFFFF, event);
+	CHECK("idle-wait: re-enabling classic screen requires 7 more fast polls", gne_calls == 8 && wne_calls == 0);
+	fake_time_us += 1000;
+	classic_GetNextEvent(0xFFFF, event);
+	CHECK("idle-wait: 8th fast poll after re-enable enters WaitNextEvent", gne_calls == 8 && wne_calls == 1);
+
+	classic_DisposeWindow(iw);
+	mock_screen_on = 0;
+	fake_clock = 0;
+	event_got = 0;
+	CHECK("idle-wait: no unresolved screen or event imports", unresolved == 0);
+	CHECK("classic_windows_bind registers the window list observer", list_observer != NULL);
 }
 
 int main(void)
@@ -295,6 +556,27 @@ int main(void)
 	next_window = w2;
 	CHECK("NewWindow: with a NIL storage the application gets Darling's window", classic_NewWindow(NULL, NULL, NULL, 1, 0, NULL, 1, 0) == w2
 		&& classic_alias_count == 1 && classic_alias_storage(w2) == NULL);
+	{
+		/* the record of a window made without storage is Darling's: a windowDefProc the application stores there is seen before
+		   its next call, and the one the window was made with again too */
+		uint32_t made_def = classic_get32(w2 + 126);
+
+		classic_screen_before();
+		classic_screen_after();
+		CHECK("windowDefProc: no change, nothing told", own_def_calls == 0);
+		classic_put32(w2 + 126, made_def ^ 0x00100000);
+		classic_screen_before();
+		classic_screen_after();
+		CHECK("windowDefProc: a definition of its own in a window without storage is told before the next call",
+			own_def_calls == 1 && own_def_window == w2 && own_def_value == 1);
+		classic_screen_before();
+		classic_screen_after();
+		CHECK("windowDefProc: told once", own_def_calls == 1);
+		classic_put32(w2 + 126, made_def);
+		classic_screen_before();
+		classic_screen_after();
+		CHECK("windowDefProc: the one the window was made with is not its own", own_def_calls == 2 && own_def_value == 0);
+	}
 	next_window = NULL;
 	CHECK("NewWindow: a refused window is NIL and has no entry", classic_NewWindow(s3, NULL, NULL, 1, 0, NULL, 1, 0) == NULL
 		&& classic_alias_count == 1 && classic_alias_window(s3) == NULL);
@@ -376,6 +658,11 @@ int main(void)
 	s1[HILITED] ^= 1;
 	classic_alias_before();
 	CHECK("before: the other fields are not written back", seen.kind_calls == 1 && seen.ref_con_calls == 1);
+	classic_put32(s1 + DEF_PROC, 0x00ABCDE0u);
+	classic_alias_before();
+	classic_alias_sync();
+	CHECK("before: windowDefProc written into the storage reaches the window and stays", classic_get32(w1 + DEF_PROC) == 0x00ABCDE0u
+		&& classic_get32(s1 + DEF_PROC) == 0x00ABCDE0u);
 	classic_put32(w1 + REF_CON, 0x12345678u);
 	classic_alias_sync();
 	classic_alias_before();
@@ -492,6 +779,9 @@ int main(void)
 		wdef_proc = (wdef_fn)proc;
 		for (i = 0; i < 4; i++)
 			storage_of_call[i] = carve(RECORD);
+		wind_record = carve(20);
+		memset(wind_record, 0, 20);
+		classic_put16(wind_record + 8, 2 << 4);  /* the definition ID of a 'WIND' resource */
 		for (i = 0; i < 4; i++) {
 			char what[128];
 			uint8_t *st = storage_of_call[i];
@@ -509,6 +799,7 @@ int main(void)
 				classic_GetNewCWindow(129, st, NULL);
 			snprintf(what, sizeof what, "%s: the definition function's wNew message names the application's storage", name[i]);
 			CHECK(what, wdef_calls == 1 && wdef_arg == g(st));
+			CHECK("windowDefProc of the window is the handle of its 'WDEF'", wdef_handle != 0 && classic_get32(st + DEF_PROC) == wdef_handle);
 			classic_alias_remove(ww);
 		}
 		wdef_proc = NULL;
@@ -561,6 +852,34 @@ int main(void)
 		CHECK("lock: the table is never grown without its lock", realloc_unlocked == 0);
 		CHECK("lock: a thread that looks up while the table grows always finds its entry", bad == 0);
 	}
+
+	{
+		/* GetAuxWin (Imaging With QuickDraw, Color Window Manager): FALSE and the default auxiliary window record, the same one each time */
+		uint8_t out[4], out2[4], **aux, *record, **ctab_handle, *ctab;
+		unsigned i;
+
+		memset(out, 0xEE, sizeof out);
+		CHECK("GetAuxWin: a window with no color table of its own gives FALSE", classic_GetAuxWin(w1, out) == 0);
+		aux = (uint8_t **)(uintptr_t)classic_get32(out);
+		CHECK("GetAuxWin: and the handle of the default record", aux != NULL);
+		record = *aux;
+		CHECK("GetAuxWin: the default record has no owner and no next record", classic_get32(record) == 0 && classic_get32(record + 4) == 0);
+		ctab_handle = (uint8_t **)(uintptr_t)classic_get32(record + 8);
+		CHECK("GetAuxWin: its awCTable is a handle", ctab_handle != NULL);
+		ctab = *ctab_handle;
+		CHECK("GetAuxWin: the table has five entries (ctSize 4), numbered from 0", classic_get16(ctab + 6) == 4);
+		for (i = 0; i < 5; i++)
+			CHECK("GetAuxWin: each entry is a gray, the value is the part code",
+				classic_get16(ctab + 8 + i * 8) == i && classic_get16(ctab + 10 + i * 8) == classic_get16(ctab + 12 + i * 8)
+				&& classic_get16(ctab + 12 + i * 8) == classic_get16(ctab + 14 + i * 8));
+		CHECK("GetAuxWin: the content and title bar are white, the frame, text and highlight black",
+			classic_get16(ctab + 10) == 0xFFFF && classic_get16(ctab + 18) == 0 && classic_get16(ctab + 26) == 0 && classic_get16(ctab + 34) == 0
+			&& classic_get16(ctab + 42) == 0xFFFF);
+		CHECK("GetAuxWin: another window, and a second call, give the same record", classic_GetAuxWin(w2, out2) == 0
+			&& classic_get32(out2) == classic_get32(out) && handles_made == 2);
+		CHECK("GetAuxWin: a NIL VAR argument is allowed", classic_GetAuxWin(w1, NULL) == 0);
+	}
+	test_idle_wait(make_window(88), carve(RECORD), event);
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures != 0;

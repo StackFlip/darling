@@ -68,10 +68,18 @@ struct classic_qd_rect { int16_t top, left, bottom, right; };
 struct classic_qd_point { int16_t v, h; };
 struct classic_qd_rgb { uint16_t red, green, blue; };
 
+/* The main screen as the main graphics device describes it: its pixel map record (CLASSIC_PIXMAP_SIZE bytes, with the screen's own
+   baseAddr, rowBytes, bounds and depth) and its rectangle */
+struct classic_qd_screen {
+	const uint8_t *pixmap;
+	struct classic_qd_rect rect;
+};
+
 /* Seam to Darling's QuickDraw (ppc slice) or a mock in host tests. */
 struct classic_qd_host {
 	void *ctx;
-	void *(*new_port)(void *ctx, struct classic_qd_rect *initial_bounds);
+	/* is_color: the port of OpenCPort (a pixel map of the screen's depth) rather than that of OpenPort (a 1-bit BitMap) */
+	void *(*new_port)(void *ctx, struct classic_qd_rect *initial_bounds, int is_color);
 	void (*dispose_port)(void *ctx, void *port);
 	void (*set_port)(void *ctx, void *port);
 	void *(*get_port)(void *ctx);
@@ -120,6 +128,15 @@ struct classic_qd_host {
 	/* optional: SetPortBits for a port that is a record (a window of the Window Manager): the port draws into the 1-bit image at base, or into
 	   its own pixels again when base is where they are. Returns nonzero when the port took it. */
 	int (*set_record_bits)(void *ctx, void *port, void *base, uint16_t row_bytes, const struct classic_qd_rect *bounds);
+	/* optional: the main screen (nonzero when the main device has pixels), and the port drawing into those pixels: the portBits of a new
+	   port are the screen (Inside Macintosh: Imaging With QuickDraw, "OpenPort" and "OpenCPort") */
+	int (*screen_view)(void *ctx, struct classic_qd_screen *out);
+	int (*use_screen)(void *ctx, void *port);
+	/* optional: the program knows the port by the address of its record from now on (NULL: no longer), so that what QuickDraw and the
+	   Toolbox say about the port (the current port, a TextEdit record's inPort) is that address */
+	void (*set_program_address)(void *ctx, void *port, void *address);
+	/* optional: the port draws into the pixel map behind the handle pm from now on, taking the map's fields as they are now (SetPortPix) */
+	void (*set_port_pixmap)(void *ctx, void *port, void *pm);
 };
 
 struct classic_qd_state {
@@ -136,9 +153,13 @@ struct classic_grafport_entry {
 	uint32_t shadow_guest;
 	uint8_t *shadow_host, *aux;
 	void *carbon_port;
+	/* The shadow's visRgn and clipRgn: region handles of the application's heap, as OpenPort makes them (Inside Macintosh: Imaging With
+	   QuickDraw, "OpenPort"), so that the program can give them to the region routines and they can be resized */
+	void *vis_rgn, *clip_rgn;
 	uint8_t is_color, owns_shadow, owns_carbon;
 	void *pixels_cookie;  /* set_port_pixels */
 	struct classic_qd_state base;
+	uint8_t bits_taken[CLASSIC_BITMAP_SIZE]; /* a GrafPort: the portBits that the Carbon port was last given */
 };
 
 struct classic_grafport {

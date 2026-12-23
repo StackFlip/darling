@@ -59,4 +59,20 @@ void* _MGSetServer(void);
 void* _MGWaitForDevices(void);
 void* _MGWriteCache(void);
 
+#ifdef __OBJC__
+@class NSString;
+
+id MobileGestalt_get_current_device(void);
+NSString *MobileGestalt_copy_hardwarePlatform_obj(id device);
+NSString *MobileGestalt_copy_humanReadableProductVersionString_obj(id device);
+NSString *MobileGestalt_copy_marketingSOCNameString_obj(id device);
+NSString *MobileGestalt_copy_physicalHardwareNameString_obj(id device);
+NSString *MobileGestalt_copy_productType_obj(id device);
+NSString *MobileGestalt_copy_supplementalBuildVersion_obj(id device);
+NSString *MobileGestalt_copy_uniqueDeviceID_obj(id device);
+NSString *MobileGestalt_copy_userAssignedDeviceName_obj(id device);
+int MobileGestalt_get_cpuType(id device);
+int MobileGestalt_get_cpuSubType(id device);
+#endif
+
 #endif

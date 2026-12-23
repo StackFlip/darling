@@ -7,6 +7,7 @@
    are the port's state (QDPortPrivate.h in QD), big-endian in the PowerPC process. The pen, text and colour state is therefore read
    and written in the record through the offsets of classic_grafport.h; the calls are for what the record does not say (creating
    and disposing a port, the current port, the port's bounds). */
+#include "classic_mem.h"
 #include "classic_qd_carbon.h"
 
 #include "classic_be.h"
@@ -20,6 +21,12 @@ CLASSIC_LATE_VOID(DisposeGWorld, (void *world), (world))
 CLASSIC_LATE_VOID(SetPort, (void *port), (port))
 CLASSIC_LATE_VOID(GetPort, (void **port), (port))
 CLASSIC_LATE(uint8_t, IsValidPort, (void *port), (port))
+CLASSIC_LATE(void *, GetMainDevice, (void), ())
+CLASSIC_LATE(const void *, GetPortBitMapForCopyBits, (void *port), (port))
+/* QuickDraw (QDPorts.c): for the Window Manager and this seam, a port draws into a pixel map's memory and has its format */
+CLASSIC_LATE_VOID(_QDPortUsePixels, (void *port, void **pixels), (port, pixels))
+CLASSIC_LATE_VOID(_QDPortSetProgramAddress, (void *port, void *address), (port, address))
+CLASSIC_LATE(void *, _QDPortAtAddress, (const void *address), (address))
 CLASSIC_LATE(void **, NewPixMap, (void), ())
 CLASSIC_LATE_VOID(DisposePixMap, (void **pm), (pm))
 CLASSIC_LATE_VOID(SetPortPix, (void **pm), (pm))
@@ -49,6 +56,13 @@ CLASSIC_LATE_VOID(StdOpcode, (const void *from, const void *to, uint16_t opcode,
 CLASSIC_LATE_VOID(PackBits, (void **src, void **dst, int16_t n), (src, dst, n))
 CLASSIC_LATE_VOID(UnpackBits, (void **src, void **dst, int16_t n), (src, dst, n))
 
+CLASSIC_LATE_VOID(SetPortGrafProcs, (void *port, const void *procs), (port, procs))
+
+static void q_set_port_procs(void *port, const void *procs)
+{
+	SetPortGrafProcs(port, procs);
+}
+
 static int q_port_valid(void *port)
 {
 	return IsValidPort(port);
@@ -59,12 +73,15 @@ static uint8_t *rec(void *port)
 	return port;
 }
 
-static void *q_new_port(void *ctx, struct classic_qd_rect *bounds)
+static void *q_new_port(void *ctx, struct classic_qd_rect *bounds, int is_color)
 {
 	void *world = NULL;
 
 	(void)ctx;
-	return NewGWorld(&world, 0, bounds, NULL, NULL, 0) == 0 ? world : NULL;
+	/* A classic GrafPort is a 1-bit port (Imaging With QuickDraw, "The GrafPort Record"), and the 1-bit world is small enough for the partition of
+	   an application with 24-bit addressing, which a world of the screen's depth was not (OpenPort then made no port). The port of OpenCPort keeps
+	   the screen's depth. */
+	return NewGWorld(&world, is_color ? 0 : 1, bounds, NULL, NULL, 0) == 0 ? world : NULL;
 }
 
 static void q_dispose_port(void *ctx, void *port)
@@ -85,7 +102,13 @@ static void *q_get_port(void *ctx)
 
 	(void)ctx;
 	GetPort(&port);
-	return port;
+	return port != NULL ? _QDPortAtAddress(port) : NULL;
+}
+
+static void q_set_program_address(void *ctx, void *port, void *address)
+{
+	(void)ctx;
+	_QDPortSetProgramAddress(port, address);
 }
 
 static int q_is_valid_port(void *ctx, void *port)
@@ -104,6 +127,19 @@ static void q_get_port_bounds(void *ctx, void *port, struct classic_qd_rect *out
 {
 	(void)ctx;
 	*out = get_rect(rec(port) + CLASSIC_GP_PORTRECT);
+}
+
+/* The bounds of the port's pixels, which MovePortTo and SetOrigin move (Inside Macintosh: Imaging With QuickDraw, "MovePortTo"): the
+   program finds them in portBits.bounds, or in the bounds of its portPixMap. The BitMap QuickDraw gives for CopyBits has them at 6. */
+static void q_get_pix_bounds(void *ctx, void *port, struct classic_qd_rect *out)
+{
+	const uint8_t *bits = GetPortBitMapForCopyBits(port);
+
+	if (!bits) {
+		q_get_port_bounds(ctx, port, out);
+		return;
+	}
+	*out = get_rect(bits + 6);
 }
 
 static void q_set_port_bounds(void *ctx, void *port, const struct classic_qd_rect *r)
@@ -270,6 +306,48 @@ static int q_set_record_bits(void *ctx, void *port, void *base, uint16_t row_byt
 	return _QDPortSetBitMap(port, (char *)base, (int16_t)row_bytes, r);
 }
 
+/* The main graphics device is a GDevice record (Imaging With QuickDraw, "The Graphics Device Record"): gdPMap, the handle of its pixel
+   map, at offset 22 and gdRect at 34 */
+#define GD_PMAP 22
+#define GD_RECT 34
+
+static int q_screen_view(void *ctx, struct classic_qd_screen *out)
+{
+	uint8_t **device = GetMainDevice(), **pixels;
+
+	(void)ctx;
+	if (!device || !*device)
+		return 0;
+	pixels = (uint8_t **)(uintptr_t)classic_get32(*device + GD_PMAP);
+	if (!pixels || !*pixels || classic_get32(*pixels) == 0)
+		return 0;
+	out->pixmap = *pixels;
+	out->rect = get_rect(*device + GD_RECT);
+	return 1;
+}
+
+static int q_use_screen(void *ctx, void *port)
+{
+	uint8_t **device = GetMainDevice();
+
+	(void)ctx;
+	if (!device || !*device)
+		return 0;
+	_QDPortUsePixels(port, (void **)(uintptr_t)classic_get32(*device + GD_PMAP));
+	return 1;
+}
+
+static void q_set_port_pixmap(void *ctx, void *port, void *pm)
+{
+	void *cur = NULL;
+
+	(void)ctx;
+	GetPort(&cur);
+	SetPort(port);
+	SetPortPix(pm);
+	SetPort(cur);
+}
+
 static void q_dispose_pixels(void *ctx, void *cookie)
 {
 	(void)ctx;
@@ -278,7 +356,8 @@ static void q_dispose_pixels(void *ctx, void *cookie)
 
 static const struct classic_qd_host carbon_qd = {
 	.new_port = q_new_port, .dispose_port = q_dispose_port, .set_port = q_set_port, .get_port = q_get_port,
-	.is_valid_port = q_is_valid_port, .get_port_bounds = q_get_port_bounds, .set_port_bounds = q_set_port_bounds,
+	.is_valid_port = q_is_valid_port, .set_program_address = q_set_program_address, .get_port_bounds = q_get_port_bounds, .set_port_bounds = q_set_port_bounds,
+	.get_pix_bounds = q_get_pix_bounds,
 	.get_pen_location = q_get_pen_location, .set_pen_location = q_set_pen_location, .get_pen_size = q_get_pen_size,
 	.set_pen_size = q_set_pen_size, .get_pen_mode = q_get_pen_mode, .set_pen_mode = q_set_pen_mode,
 	.get_pen_vis = q_get_pen_vis, .set_pen_vis = q_set_pen_vis, .get_text_font = q_get_text_font,
@@ -288,6 +367,8 @@ static const struct classic_qd_host carbon_qd = {
 	.get_back_color = q_get_back_color, .set_back_color = q_set_back_color, .get_rand_seed = q_get_rand_seed,
 	.set_rand_seed = q_set_rand_seed, .is_record = q_is_record,
 	.set_port_pixels = q_set_port_pixels, .dispose_pixels = q_dispose_pixels, .set_record_bits = q_set_record_bits,
+	.screen_view = q_screen_view, .use_screen = q_use_screen,
+	.set_port_pixmap = q_set_port_pixmap,
 };
 
 const struct classic_qd_host *classic_qd_carbon_host(void)
@@ -296,31 +377,34 @@ const struct classic_qd_host *classic_qd_carbon_host(void)
 		.std = { (void *)StdText, (void *)StdLine, (void *)StdRect, (void *)StdRRect, (void *)StdOval, (void *)StdArc, (void *)StdPoly,
 			(void *)StdRgn, (void *)StdBits, (void *)StdComment, (void *)StdTxMeas, (void *)StdGetPic, (void *)StdPutPic, (void *)StdOpcode },
 		.port_valid = q_port_valid,
+		.set_port_procs = q_set_port_procs,
 	};
 
 	classic_qdprocs_install(&procs);
 	return &carbon_qd;
 }
 
-/* PackBits and UnpackBits of an application with 24-bit addressing. The two parameters are the application's own pointer variables, which
-   the routine reads and advances; such a program may have taken one from a locked handle's master pointer, whose high byte holds the
-   Memory Manager's flags and which the CPU ignores (Inside Macintosh volume II, Memory Manager, "Master Pointers"). The routine works
-   on copies without the flag bytes and stores the advanced addresses back with the flag bytes the variables had. */
-#define ADDR24 0x00FFFFFFu
-
+/* PackBits and UnpackBits of an application whose heap is a zone (the glue's second table). The two parameters are the application's own
+   pointer variables, which the routine reads and advances; with 24-bit addressing such a program may have taken one from a locked handle's
+   master pointer, whose high byte holds the Memory Manager's flags and which the CPU ignores (Inside Macintosh volume II, Memory Manager,
+   "Master Pointers"). The routine works on copies without the flag bytes and stores the advanced addresses back with the flag bytes the
+   variables had. With 32-bit addressing every bit is address (the zone is below 2 GiB, the windows' pixels may be anywhere), and the
+   pointers are used as they are. */
 static void bits24(void (*run)(void **, void **, int16_t), void *srcp, void *dstp, int16_t count)
 {
 	uint8_t *sv = srcp, *dv = dstp;
-	uint32_t src = classic_get32(sv), dst = classic_get32(dv);
+	uint32_t src = classic_get32(sv), dst = classic_get32(dv), mask = classic_mem_addr_mask();
 	void *s, *d;
 
 	if (!sv || !dv)
 		return;
-	s = (void *)(uintptr_t)(src & ADDR24);
-	d = (void *)(uintptr_t)(dst & ADDR24);
+	if (mask == 0)
+		mask = 0xFFFFFFFFu;
+	s = (void *)(uintptr_t)(src & mask);
+	d = (void *)(uintptr_t)(dst & mask);
 	run(&s, &d, count);
-	classic_put32(sv, (src & ~ADDR24) | ((uint32_t)(uintptr_t)s & ADDR24));
-	classic_put32(dv, (dst & ~ADDR24) | ((uint32_t)(uintptr_t)d & ADDR24));
+	classic_put32(sv, (src & ~mask) | ((uint32_t)(uintptr_t)s & mask));
+	classic_put32(dv, (dst & ~mask) | ((uint32_t)(uintptr_t)d & mask));
 }
 
 void classic24_PackBits(void *srcp, void *dstp, int16_t count)

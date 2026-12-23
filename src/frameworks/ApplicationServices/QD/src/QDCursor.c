@@ -29,6 +29,7 @@ void ObscureCursor(void)
 
 #include <CarbonCore/MacMemory.h>
 #include <CarbonCore/Resources.h>
+#include <pthread.h>
 #include <string.h>
 
 // What the image of a cursor looks like at 16 by 16: premultiplied RGBA pixels
@@ -58,16 +59,38 @@ static CGImageRef imageOfCursor(const Cursor *c)
 	return image;
 }
 
+// Programs set the same cursor again and again, on every pass of their event loop. The last one that was made is kept, so that
+// setting it once more gives the window system the cursor object it already has, instead of a new image that it has to take in
+// and put on each of its windows.
+static pthread_mutex_t g_cursorLock = PTHREAD_MUTEX_INITIALIZER;
+static Cursor g_cursorData;
+static CGSCursorRef g_cursor;
+
 void SetCursor(const Cursor *crsr)
 {
 	if (!crsr) {
 		gQDError = paramErr;
 		return;
 	}
-	CGImageRef image = imageOfCursor(crsr);
-	CGSCursorRef cursor = image ? CGSCursorCreateWithImage(image, CGSizeMake(16, 16), CGPointMake(crsr->hotSpot.h, crsr->hotSpot.v)) : NULL;
-	if (image)
-		CGImageRelease(image);
+	CGSCursorRef cursor = NULL;
+
+	pthread_mutex_lock(&g_cursorLock);
+	if (g_cursor && memcmp(&g_cursorData, crsr, sizeof(Cursor)) == 0) {
+		cursor = CGSCursorRetain(g_cursor);
+	} else {
+		CGImageRef image = imageOfCursor(crsr);
+		if (image) {
+			cursor = CGSCursorCreateWithImage(image, CGSizeMake(16, 16), CGPointMake(crsr->hotSpot.h, crsr->hotSpot.v));
+			CGImageRelease(image);
+		}
+		if (cursor) {
+			if (g_cursor)
+				CGSCursorRelease(g_cursor);
+			g_cursor = CGSCursorRetain(cursor);
+			g_cursorData = *crsr;
+		}
+	}
+	pthread_mutex_unlock(&g_cursorLock);
 	if (cursor) {
 		CGSCursorSetCurrent(cursor);
 		CGSCursorRelease(cursor);
@@ -114,7 +137,8 @@ CCrsrHandle GetCCursor(short crsrID)
 	const unsigned char *b = (const unsigned char *) *res;
 	unsigned long mapOffset = get32(b + 2), dataOffset = get32(b + 6);
 
-	CCrsrHandle h = (CCrsrHandle) NewHandleClear(sizeof(CCrsr));
+	// a handle the program holds and passes back is made in the heap of the records (MacRecordHeap.h)
+	CCrsrHandle h = (CCrsrHandle) _RecordNewMMHandle(sizeof(CCrsr));
 	if (!h)
 		return NULL;
 	(*h)->crsrType = (short) get16(b);
@@ -278,7 +302,7 @@ void DisposeCCursor(CCrsrHandle cCrsr)
 		if ((*cCrsr)->crsrXData)
 			DisposeHandle((*cCrsr)->crsrXData);
 	}
-	DisposeHandle((Handle) cCrsr);
+	_RecordDisposeMMHandle((Handle) cCrsr);
 }
 
 #endif /* !__LP64__ */

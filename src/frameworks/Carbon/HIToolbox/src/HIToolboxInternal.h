@@ -29,6 +29,7 @@
 #define kHIEventRawSystemDefined 14
 
 #include <HIToolbox/CarbonEventsCore.h>
+#include <HIToolbox/HIObject.h>   // ControlRef
 #include <HIToolbox/MacWindows.h>
 #include <CoreGraphics/CGSServerSPI.h>
 #include <CoreGraphics/CGEvent.h>
@@ -104,6 +105,8 @@ struct OpaqueEventLoopRef
 struct OpaqueEventLoopRef* _HIEventLoopForCurrentThread(void);
 struct OpaqueEventLoopRef* _HIMainEventLoop(void);
 void _HIWakeEventLoop(struct OpaqueEventLoopRef* loop);
+// Drops a quit of the current thread's event loop that no wait has seen yet
+void _HIClearEventLoopQuit(void);
 void _HIRunEventPollProcs(EventQueueRef queue);
 
 // The event stream of CoreGraphics (CarbonEventStream.c). The thread that waits for events in the
@@ -140,8 +143,20 @@ EventTargetRef _HIApplicationEventTarget(void);
 // The classic Event Manager (ClassicEvents.c, MacWindows.c)
 Boolean _HIClassicEventsEnabled(void);
 Boolean _HIWindowIsClassic(WindowRef window);
+void _HIWindowSetClassic(WindowRef window);
 void _HIWindowUpdateReported(WindowRef window);
+// Whether WaitNextEvent() reports updateEvt for the window, and offers its paint or update event to the handlers first
+Boolean _HIWindowUpdatesThroughEventManager(WindowRef window);
+OSStatus _HIWindowOfferUpdate(WindowRef window, EventRef event);
+// Whether the Window Manager draws the window itself, from the picture that SetWindowPic stored (32-bit only)
+Boolean _HIWindowHasPicture(WindowRef window);
 Boolean _HIEventIsForClassicWindow(EventRef event);
+
+// Whether the mouse event is over a window that is not one of HIToolbox's, such as an AppKit panel of the application
+// (MacWindows.c). The Window Manager, the menu bar and the Event Manager leave such a click to the window's owner.
+Boolean _HIEventIsInForeignWindow(EventRef event);
+// Whether the CoreGraphics window is that of the menu bar along the top of the display (MenuTracking.m)
+bool _HIMenuIsBarWindow(CGSWindowID window);
 
 // The character a virtual key produces in the current ASCII-capable layout, with or without Shift; 0 for none
 // (Menus.c)
@@ -158,6 +173,7 @@ CGSWindowID _HIWindowGetCGSWindowID(WindowRef window);
 // Takes the strips the windows should have and gives up those they should not; returns whether any
 // window changed.
 bool _HIWindowsUpdateStrips(void);
+void _HIWindowSetProgramDefinition(WindowRef window, Boolean own);
 // Whether a visible window has a strip
 bool _HIWindowsAnyStripVisible(void);
 // Calls the block with every visible window that has a strip, and the rectangle of the strip in global coordinates
@@ -165,18 +181,40 @@ void _HIWindowsForEachStrip(void (*callback)(WindowRef window, CGRect strip, voi
 // The visible window that has a strip at the global point, and the rectangle of the strip. The windows are
 // searched from the front, and one that covers the point with something else does not have the strip there.
 bool _HIWindowsStripAtPoint(CGPoint point, CGRect* strip);
+// Whether the global point is in the menu bar window along the top of the display (the bar when no window carries a strip)
+bool _HIMenuBarWindowAtPoint(Point point);
 // Puts the image (as wide as the content) in the strip of the window
 void _HIWindowDrawStrip(WindowRef window, CGImageRef image);
 
+// The place of the program's screen in the window system when the screen is only a part of the host display (_HIClassicDisplaySetSize
+// in ClassicScreen.c), as an offset to add to a global place that goes to the window system and to take from one that comes from it
+// (the windows' frames, the menus' places); {0, 0} when the program's screen is the host display or a window of its own.
+CGPoint _HIClassicHostOffset(void);
 // The classic screen (ClassicScreen.c): one window of the window system that is the program's screen, into which the
 // Window Manager paints the desk, the menu bar and its windows. Whether it is on
 Boolean _HIClassicScreenOn(void);
+// The height GetMBarHeight() gives while the menu bar is shown, which it gives as 0 while the bar is hidden
+SInt16 _HIMenuBarPreferredHeight(void);
 // Paints the part of the screen (global coordinates) again: the desk, then the windows from the back to the front
 void _HIClassicScreenInvalidate(const Rect* global);
 // The window's port changed in the part (global coordinates, in its content): that part, and the windows in front of it
 void _HIClassicScreenWindowDrew(WindowRef window, const Rect* global);
-// Paints all of the screen again when its pixels changed under it (each time through the event loop)
-void _HIClassicScreenCheck(void);
+// Paints all of the screen again when its pixels changed under it (each time through the event loop), and takes what the program wrote
+// into the screen's block into the windows. Says whether the screen was painted again or the program had written into it.
+Boolean _HIClassicScreenCheck(void);
+void _HIClassicScreenPoll(void);
+// Only the first part of that: paints the screen again when its pixels changed under the Window Manager (SetDepth), without taking the
+// program's writes, so that the layer that serves a call that changed the screen can have the screen painted before the program writes
+// to it, as the Window Manager of a Mac that repaints the desktop when the depth changes.
+Boolean _HIClassicScreenRepaintChanged(void);
+// Whether the window system's window is the classic screen's, and a close request for it (the window system's close button)
+Boolean _HIClassicScreenIsSurface(CGSWindowID window);
+void _HIClassicScreenCloseRequested(void);
+// Has the window system's events of the windows go to this layer (done once a window exists)
+void _HIWindowsObserveWindowSystem(void);
+// Sends the program the quit Apple event (kCoreEventClass, kAEQuitApplication), as the Finder asks a program to quit
+OSStatus _HISendQuitAppleEvent(Boolean fromOutside);
+void _HIClassicScreenAcceptBlock(void);
 // The frame that the Window Manager draws around a window of the classic screen: the standard window definitions of Inside
 // Macintosh volume I (Window Manager, "Window Definition IDs")
 enum
@@ -222,9 +260,9 @@ void* _HIClassicScreenSaveBits(const Rect* r);
 void _HIClassicScreenRestoreBits(void* saved);
 // Text of the menus on the classic screen in the system font, 12 points, through QuickDraw (ClassicText.c): its width, and drawing it
 // into a Quartz context whose origin is at the top left, its left (or right) edge at x and the middle of its line at midY, in the
-// gray and alpha. False when the text has a character the system font does not have (the caller draws it as it would elsewhere).
+// color. False when the text has a character the system font does not have (the caller draws it as it would elsewhere).
 bool _HIClassicTextWidth(CFStringRef text, CGFloat* width);
-bool _HIClassicTextDraw(CGContextRef ctx, CFStringRef text, CGFloat x, CGFloat midY, CGFloat gray, CGFloat alpha, bool rightAligned);
+bool _HIClassicTextDraw(CGContextRef ctx, CFStringRef text, CGFloat x, CGFloat midY, CGColorRef color, bool rightAligned);
 
 // A window of the screen as the painter sees it, from the back to the front (MacWindows.c)
 struct HIScreenWindow
@@ -241,5 +279,10 @@ struct HIScreenWindow
 void _HIWindowDrawWithDefinition(WindowRef window, const Rect* clip);
 // The visible windows of the screen, from the back to the front, in a list the caller frees; the count
 ItemCount _HIWindowsCopyScreenList(struct HIScreenWindow** list);
+
+// Whether the reference is a live control (Controls.c)
+bool _HIIsControl(ControlRef control);
+// The Help Manager (HelpManager.c, 32-bit only) drops what it keeps for a control, window or menu that goes away
+void _HIHelpForget(void* object);
 
 #endif

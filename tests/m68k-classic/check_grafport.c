@@ -34,7 +34,7 @@ struct mock_port {
 static struct {
 	struct mock_port ports[MOCK_PORT_CAP];
 	struct mock_port *cur;
-	unsigned live_count, new_calls, dispose_calls, ptr_disposes, bad_access;
+	unsigned live_count, new_calls, dispose_calls, ptr_disposes, handle_disposes, bad_access;
 	int fail_new_port;
 	size_t heap_used;
 	int16_t seen_font, seen_size;
@@ -66,13 +66,26 @@ static void m_dispose_ptr(void *ctx, void *p)
 	(void)ctx;
 	if (p) qd_state.ptr_disposes++;
 }
+/* a handle: a master pointer and the block behind it, which this heap has room for as large as any region here gets */
+static void *m_new_handle(void *ctx, int32_t n, int clear)
+{
+	uint8_t *h = m_new_ptr(ctx, 4 + (n > 64 ? n : 64), clear);
+
+	classic_put32(h, (uint32_t)(h - gm(0)) + 4u);
+	return h;
+}
+static void m_dispose_handle(void *ctx, void *h)
+{
+	(void)ctx;
+	if (h) qd_state.handle_disposes++;
+}
 static void m_set_size(void *ctx, void *h, int32_t n) { (void)ctx; (void)h; (void)n; }
 static int32_t m_hsize(void *ctx, void *h) { (void)ctx; (void)h; return 0; }
 static void m_rel_res(void *ctx, void *h) { (void)ctx; (void)h; }
 
 static const struct classic_carbon mock_carbon = {
 	NULL, m_err0, m_set_err0, m_err0, m_set_err0, m_cur_res, m_use_res, NULL, m_set_load,
-	m_new_ptr, m_new_ptr, m_dispose_ptr, m_dispose_ptr, m_set_size, m_hsize, m_rel_res,
+	m_new_handle, m_new_ptr, m_dispose_handle, m_dispose_ptr, m_set_size, m_hsize, m_rel_res,
 };
 
 static struct mock_port *alloc_mock_port(struct classic_qd_rect r)
@@ -102,10 +115,12 @@ static struct mock_port *chk_live(void *p)
 	return mp;
 }
 
-static void *q_new_port(void *ctx, struct classic_qd_rect *b)
+static int last_new_port_color = -1;
+static void *q_new_port(void *ctx, struct classic_qd_rect *b, int is_color)
 {
 	(void)ctx;
 	qd_state.new_calls++;
+	last_new_port_color = is_color;
 	return qd_state.fail_new_port ? NULL : alloc_mock_port(*b);
 }
 static void q_dispose_port(void *ctx, void *p)
@@ -254,6 +269,16 @@ static int q_set_pixels(void *ctx, void *port, void **cookie, void *base, uint16
 	*cookie = &cookie_object;
 	return 1;
 }
+/* the address the program knows a port by, as the seam was told last */
+static struct { void *port, *address; unsigned set, cleared; } prog;
+static void q_set_program_address(void *ctx, void *port, void *address)
+{
+	(void)ctx;
+	prog.port = port;
+	prog.address = address;
+	if (address) prog.set++; else prog.cleared++;
+}
+
 static void q_dispose_pixels(void *ctx, void *cookie) { (void)ctx; if (cookie) qd_state.pixels_disposed++; }
 
 static const struct classic_qd_host mock_qd = {
@@ -264,6 +289,7 @@ static const struct classic_qd_host mock_qd = {
 	q_get_font, q_set_font, q_get_face, q_set_face, q_get_tmode, q_set_tmode, q_get_tsize, q_set_tsize,
 	q_get_fg, q_set_fg, q_get_bg, q_set_bg, q_set_fgi, q_set_bgi, q_get_frac, q_set_frac, q_get_chex,
 	q_get_procs, q_set_procs, NULL, NULL, NULL,
+	.set_program_address = q_set_program_address,
 	.set_port_pixels = q_set_pixels, .dispose_pixels = q_dispose_pixels,
 };
 
@@ -408,6 +434,8 @@ int main(void)
 	/* 1. OpenPort uses caller storage and initializes big-endian GrafPort fields. */
 	memset(gm(MY_PORT), 0xAA, CLASSIC_GRAFPORT_SIZE);
 	call_ptr(0xA86F, MY_PORT);  /* OpenPort(&myPort) */
+	CHECK("OpenPort asks the seam for a 1-bit port (a classic GrafPort is 1-bit)", last_new_port_color == 0);
+	CHECK("OpenPort tells QuickDraw the address of the program's record", prog.set == 1 && prog.address == gm(MY_PORT));
 	CHECK("OpenPort sets current port to &myPort", call_get_port() == MY_PORT && classic_get32(gm(THE_PORT_SLOT)) == MY_PORT);
 	CHECK("GrafPort is discriminated from CGrafPort (bit 15 clear)", !classic_grafport_is_color_bits(gm(MY_PORT))
 		&& (classic_get16(gm(MY_PORT + CLASSIC_GP_PORTBITS_ROWBYTES)) & 0x8000u) == 0);
@@ -418,6 +446,8 @@ int main(void)
 		&& classic_get16(gm(MY_PORT + CLASSIC_GP_PNMODE)) == 8 && classic_get16(gm(MY_PORT + CLASSIC_GP_TXMODE)) == 1
 		&& classic_get32(gm(MY_PORT + CLASSIC_GP_FGCOLOR)) == 33 && classic_get32(gm(MY_PORT + CLASSIC_GP_BKCOLOR)) == 30);
 	vis = classic_get32(gm(MY_PORT + CLASSIC_GP_VISRGN));
+	CHECK("OpenPort's visRgn and clipRgn are two region handles of their own",
+		classic_get32(gm(MY_PORT + CLASSIC_GP_CLIPRGN)) != vis && classic_get32(gm(classic_get32(gm(MY_PORT + CLASSIC_GP_CLIPRGN)))) != classic_get32(gm(vis)));
 	{
 		uint32_t vis_data = (vis >= HEAP_AT && vis < HEAP_AT + 0x10000u) ? classic_get32(gm(vis)) : 0;
 		CHECK("visRgn handle is valid with rgnSize 10",
@@ -426,6 +456,7 @@ int main(void)
 
 	/* 2. OpenCPort uses caller storage and sets portVersion 0xC000 + portPixMap. */
 	call_ptr(0xAA00, MY_CPORT);  /* OpenCPort(&myCPort) */
+	CHECK("OpenCPort asks the seam for a port of the screen's depth (colour)", last_new_port_color == 1);
 	CHECK("OpenCPort sets current port to &myCPort", call_get_port() == MY_CPORT);
 	CHECK("CGrafPort has portVersion 0xC000", classic_grafport_is_color_bits(gm(MY_CPORT))
 		&& classic_get16(gm(MY_CPORT + CLASSIC_CGP_PORTVERSION)) == 0xC000u);
@@ -467,14 +498,18 @@ int main(void)
 		classic_get32(gm(MY_PORT + CLASSIC_GP_PORTBITS)) == IMAGE_AT
 		&& classic_get16(gm(MY_PORT + CLASSIC_GP_PORTBITS_ROWBYTES)) == 8
 		&& rect_is(MY_PORT + CLASSIC_GP_PORTBITS_BOUNDS, 0, 0, 32, 64));
-	/* a BitMap with no base address, or the rowBytes of a PixMap (the high bit), is not a BitMap of this trap: nothing changes */
+	/* a BitMap whose base address is still NIL goes into the record, where the program stores the address later, and gives the port nothing
+	   new to draw into; one with the rowBytes of a PixMap (the high bit) is not a BitMap of this trap: nothing changes */
 	classic_put32(gm(BITMAP_AT), 0);
 	call_ptr(0xA875, BITMAP_AT);
+	CHECK("SetPortBits records a BitMap with no base address without redirecting the drawing",
+		qd_state.pixels_calls == 1 && classic_get32(gm(MY_PORT + CLASSIC_GP_PORTBITS)) == 0);
 	classic_put32(gm(BITMAP_AT), IMAGE_AT + 16);
 	classic_put16(gm(BITMAP_AT + 4), 0x8008);
 	call_ptr(0xA875, BITMAP_AT);
-	CHECK("SetPortBits ignores a BitMap with no base address and one with the PixMap flag",
-		qd_state.pixels_calls == 1 && classic_get32(gm(MY_PORT + CLASSIC_GP_PORTBITS)) == IMAGE_AT);
+	CHECK("SetPortBits ignores a BitMap with the PixMap flag",
+		qd_state.pixels_calls == 1 && classic_get32(gm(MY_PORT + CLASSIC_GP_PORTBITS)) == 0);
+	classic_put32(gm(MY_PORT + CLASSIC_GP_PORTBITS), IMAGE_AT);
 	/* a CGrafPort keeps its own pixels (Darling's QuickDraw does the same for every window and world) */
 	classic_put16(gm(BITMAP_AT + 4), 8);
 	call_ptr(0xA873, MY_CPORT);
@@ -524,10 +559,11 @@ int main(void)
 	call_ptr(0xA87D, MY_CPORT);  /* ClosePort on CGrafPort: rejected */
 	call_ptr(0xAA02, MY_PORT);   /* CloseCPort on GrafPort: rejected */
 	CHECK("mismatched ClosePort/CloseCPort leaves both ports live", qd_state.live_count == 2);
-	out = qd_state.ptr_disposes;
+	out = qd_state.handle_disposes;
 	call_ptr(0xA87D, MY_PORT);   /* ClosePort(&myPort) */
-	CHECK("ClosePort frees aux block, disposes Carbon port, clears thePort",
-		qd_state.live_count == 1 && qd_state.ptr_disposes == out + 1
+	CHECK("ClosePort takes the address away before the Carbon port goes", prog.cleared == 1 && prog.address == NULL);
+	CHECK("ClosePort disposes visRgn, clipRgn and the Carbon port, clears thePort",
+		qd_state.live_count == 1 && qd_state.handle_disposes == out + 2
 		&& call_get_port() == 0 && classic_get32(gm(THE_PORT_SLOT)) == 0);
 	/* Closed / bogus / NULL handles fail cleanly without UAF/OOB. */
 	call_ptr(0xA87D, MY_PORT);      /* double ClosePort */

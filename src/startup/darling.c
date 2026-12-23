@@ -26,6 +26,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <alloca.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -38,6 +39,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <sys/un.h>
 #include <getopt.h>
 #include <termios.h>
+#include <time.h>
 #include <pty.h>
 #include <grp.h>
 #include <pwd.h>
@@ -51,12 +53,14 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include "launcher-hostlink.h"
 #include "launcher-ids.h"
 #include "launcher-locale.h"
+#include "launcher-marker.h"
 #include "launcher-mode.h"
 #include "launcher-openargs.h"
 #include "launcher-path.h"
 #include "launcher-prefix.h"
 #include "launcher-pulse.h"
 #include "launcher-server.h"
+#include "launcher-status.h"
 #include "launcher-tmp.h"
 #include "launcher-workdir.h"
 #include "muvm-trampoline.h"
@@ -72,11 +76,19 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 char *prefix;
 uid_t g_originalUid, g_originalGid;
 bool g_fixPermissions = false;
+// launcherPrefixWasUsed(), asked before this launcher first starts a server on the prefix
+static bool g_prefixWasUsed = false;
 char g_workingDirectory[4096];
 static struct launcher_ids g_invokingIds;
 static enum launcher_mode g_mode = LAUNCHER_MODE_ROOT;
 static void refuseContainerOfAnotherMode(pid_t pid);
 static int removeWorkdirCommand(void);
+// `darling prefix <command>`: what a launcher or a user does with a prefix outside a container.
+// Defined after the helpers it uses; main() dispatches to it once the prefix is resolved.
+static int prefixCommand(int argc, char** argv);
+// Writes the prefix's marker, once, as the user (see launcher-marker.h). Used by the prefix commands
+// and by a normal start that has just made a prefix.
+static void prefixAdoptMarker(const char* path);
 
 // Where the installation is: compiled in for the root mode, and for the unprivileged
 // modes wherever this executable lives (see launcherInstallPrefix()).
@@ -149,6 +161,7 @@ static int openProcessHandle(pid_t pid)
 	return (int) syscall(SYS_pidfd_open, pid, 0);
 #else
 	(void) pid;
+	errno = ENOSYS;
 	return -1;
 #endif
 }
@@ -169,6 +182,56 @@ static void waitForProcessExit(int handle, pid_t pid)
 
 	for (int i = 0; i < 1000 && (kill(pid, 0) == 0 || errno != ESRCH); i++)
 		usleep(10000);
+}
+
+// The most processes of a dead server stopped in one round; each holds a descriptor meanwhile.
+#define MAX_ORPHANS 256
+
+// Stops what is left of a non-root container that has no server. Returns the number of processes
+// stopped, or -1 after saying why some may still be running. pidInit is the server that was just
+// stopped, 0 without one: any other server found then runs a new container, which is left alone.
+static int stopOrphans(pid_t pidInit)
+{
+	int handles[MAX_ORPHANS];
+	pid_t server = 0;
+	int count = launcherStopAllOrphans("/proc", prefix, g_originalUid, g_mldrPath, openProcessHandle,
+		handles, MAX_ORPHANS, &server);
+
+	if (count < 0)
+	{
+		if (errno == ETIMEDOUT)
+			fprintf(stderr, "Some processes of %s did not exit within 10 seconds of being killed; run 'darling shutdown' again.\n",
+				prefix);
+		else if (errno == EAGAIN)
+			fprintf(stderr, "New processes of %s keep appearing, so some are still running; run 'darling shutdown' again.\n",
+				prefix);
+		else
+			fprintf(stderr, "Cannot stop the processes of %s, some may still be running: %s\n", prefix, strerror(errno));
+	}
+	else if (server != 0)
+	{
+		if (pidInit != 0 && server != pidInit)
+		{
+			fprintf(stderr, "darlingserver %d is running for %s and was left alone.\n", (int) server, prefix);
+			return 0;
+		}
+		if (server == pidInit)
+			fprintf(stderr, "darlingserver %d of %s has not exited; run 'darling shutdown' again.\n", (int) server, prefix);
+		else
+			fprintf(stderr, "darlingserver %d is running for %s; its processes were not stopped.\n", (int) server, prefix);
+		count = -1;
+	}
+	else if (count > 0 && pidInit != 0)
+		fprintf(stderr, "Stopped %d processes of %s that were still running after the shutdown\n", count, prefix);
+	else if (count > 0)
+		fprintf(stderr, "Stopped %d processes left by a dead darlingserver\n", count);
+	return count;
+}
+
+// The number of such leftovers, without touching them, as launcherFindOrphans() returns it.
+static int countOrphans(pid_t* server)
+{
+	return launcherFindOrphans("/proc", prefix, g_originalUid, g_mldrPath, NULL, NULL, 0, server);
 }
 
 // darlingserver has printed why it stopped, if it knew; this names the point the container got to.
@@ -261,6 +324,11 @@ static void relaunchUnderMuvm(char** argv)
 }
 #endif
 
+// `darling status [--json]`: what this launcher is, where it is installed, which mode it would run
+// in and where it would get stuck. Defined after the small helpers it uses; main() dispatches to it
+// before anything else looks at the prefix, ids or a container.
+static int statusCommand(int argc, char** argv);
+
 int main(int argc, char ** argv)
 {
 	pid_t pidInit;
@@ -275,6 +343,12 @@ int main(int argc, char ** argv)
 	// either one into the guest; the launcher sets the guest marker itself below.
 	unsetenv("__darling_binfmt_launch");
 	unsetenv("__darling_binfmt_guest");
+
+	// `status` answers before the mode is chosen and before anything touches the prefix, the ids or a
+	// container: it has to work exactly when the launcher would otherwise refuse to run, so that a
+	// caller can ask why.
+	if (strcmp(argv[1], "status") == 0)
+		return statusCommand(argc, argv);
 
 	// Whether the launcher has root's power decides the mode; the environment only chooses
 	// between the unprivileged modes (see launcherSelectMode()).
@@ -354,13 +428,22 @@ int main(int argc, char ** argv)
 	if (strcmp(argv[1], "remove-workdir") == 0)
 		return removeWorkdirCommand();
 
+	// The prefix commands work on the prefix itself and never start a container; they answer with
+	// their own exit status (detect: 0 for a Darling prefix, 1 for anything else).
+	if (strcmp(argv[1], "prefix") == 0)
+		return prefixCommand(argc, argv);
+
 	if (!checkPrefixDir())
 	{
 		setupPrefix();
 		g_fixPermissions = true;
+		// A prefix a normal start made carries the marker too, so that `darling prefix detect` and a
+		// launcher can tell what made it without running `prefix update` first.
+		prefixAdoptMarker(prefix);
 	}
 	checkPrefixOwner();
 	ensureSystemAccounts();
+	ensureSystemDirLinks();
 	ensureZoneinfoLink();
 	ensureGlobalPreferences();
 	ensureSharedTmpModes();
@@ -441,6 +524,14 @@ int main(int argc, char ** argv)
 			}
 			else if (strcmp(long_options[option_index].name, "version") == 0)
 			{
+				// `--version --json` prints the document `darling status --json` prints, so that a caller
+				// needs one parser and one call for both.
+				for (int i = 2; i < argc; ++i)
+				{
+					if (strcmp(argv[i], "--json") == 0)
+						return statusCommand(argc, argv);
+				}
+
 				showVersion(argv[0]);
 				exit(EXIT_SUCCESS);
 			}
@@ -486,6 +577,12 @@ int main(int argc, char ** argv)
 				fprintf(stderr, "Cannot inspect running processes: %s\n", strerror(errno));
 				return 1;
 			}
+			if (g_mode == LAUNCHER_MODE_NONROOT)
+			{
+				int stoppedCount = stopOrphans(0);
+				if (stoppedCount != 0)
+					return stoppedCount < 0 ? 1 : 0;
+			}
 			fprintf(stderr, "Darling container is not running\n");
 			return 1;
 		}
@@ -499,18 +596,11 @@ int main(int argc, char ** argv)
 		// this is where we ask it to shut down nicely
 
 		char path_buf[128];
-		FILE* file;
 		pid_t launchd_pid;
-		snprintf(path_buf, sizeof(path_buf), "/proc/%d/task/%d/children", pidInit, pidInit);
-		file = fopen(path_buf, "r");
-		if (!file || fscanf(file, "%d", &launchd_pid) != 1) {
+		if (launcherFindFirstChild("/proc", pidInit, &launchd_pid) != 1) {
 			fprintf(stderr, "Failed to shutdown Darling container\n");
-			if (file) {
-				fclose(file);
-			}
 			return 1;
 		}
-		fclose(file);
 
 		// Handles on both processes, taken before the signals so that a pid
 		// reused in between cannot be mistaken for them.
@@ -521,7 +611,9 @@ int main(int argc, char ** argv)
 		// below launchd in the process tree (launchd adopts the orphans), so take them from there while
 		// the tree is still whole.
 		pid_t* descendants = NULL;
+		int* descendantFds = NULL;
 		int descendantCount = 0;
+		bool snapshotComplete = true;
 		if (g_mode == LAUNCHER_MODE_NONROOT)
 		{
 			const size_t maxDescendants = 4096;
@@ -529,8 +621,28 @@ int main(int argc, char ** argv)
 			descendants = malloc(maxDescendants * sizeof(pid_t));
 			if (descendants != NULL)
 				descendantCount = launcherCollectDescendants("/proc", pidInit, descendants, maxDescendants);
+			snapshotComplete = descendants != NULL && descendantCount >= 0 &&
+				(size_t)descendantCount < maxDescendants;
 			if (descendantCount < 0)
 				descendantCount = 0;
+			if (descendantCount > 0)
+			{
+				descendantFds = malloc(descendantCount * sizeof(int));
+				if (descendantFds == NULL)
+					snapshotComplete = false;
+				else
+				{
+					for (int i = 0; i < descendantCount; i++)
+					{
+						// Pin process directories before signaling. A later
+						// PID reuse must not prolong the wait for this snapshot.
+						snprintf(path_buf, sizeof(path_buf), "/proc/%d", descendants[i]);
+						descendantFds[i] = open(path_buf, O_PATH | O_DIRECTORY | O_CLOEXEC);
+						if (descendantFds[i] < 0 && errno != ENOENT && errno != ESRCH)
+							snapshotComplete = false;
+					}
+				}
+			}
 		}
 
 		kill(launchd_pid, SIGKILL);
@@ -540,21 +652,50 @@ int main(int argc, char ** argv)
 				kill(descendants[i], SIGKILL);
 		}
 		free(descendants);
-		if (kill(pidInit, SIGKILL) != 0 && errno != ESRCH)
+		bool stopped = kill(pidInit, SIGKILL) == 0 || errno == ESRCH;
+		if (!stopped)
 		{
 			fprintf(stderr, "Failed to shutdown Darling container: %s\n", strerror(errno));
-			return 1;
+			if (launchdFd >= 0)
+				close(launchdFd);
+			if (serverFd >= 0)
+				close(serverFd);
 		}
+		else
+		{
+			// The kill is asynchronous. A container started right after
+			// shutdown must not find a dying server through the pid file.
+			waitForProcessExit(launchdFd, launchd_pid);
+			waitForProcessExit(serverFd, pidInit);
 
-		// The kill is asynchronous. Returning before the server is gone lets a
-		// container started right after this still find the dying server through
-		// the prefix's pid file and fail to join it. launchd is the first
-		// process of the container's pid namespace, so it is gone only once
-		// every process of the container is.
-		waitForProcessExit(launchdFd, launchd_pid);
-		waitForProcessExit(serverFd, pidInit);
-		return 0;
+			// NonRoot has no PID namespace teardown to wait for the
+			// other processes signaled above.
+			if (descendantFds != NULL)
+			{
+				stopped = launcherWaitForDescendants(descendantFds, descendantCount, 10000);
+				if (!stopped)
+					fprintf(stderr, "Cannot confirm Darling descendant exit: %s\n", strerror(errno));
+			}
+		}
+		if (descendantFds != NULL)
+		{
+			for (int i = 0; i < descendantCount; i++)
+				if (descendantFds[i] >= 0)
+					close(descendantFds[i]);
+			free(descendantFds);
+		}
+		if (!snapshotComplete)
+			fprintf(stderr, "Incomplete Darling descendant list during shutdown\n");
+		// A process forked after the snapshot above was taken is still running.
+		if (stopped && g_mode == LAUNCHER_MODE_NONROOT && stopOrphans(pidInit) < 0)
+			stopped = false;
+		return stopped && snapshotComplete ? 0 : 1;
 	}
+
+	// Two launchers that find no container must not both start one, and none may talk to a container
+	// that another is still starting: each looks again while holding the prefix's start lock.
+	int startLock = lockContainerStart();
+	pidInit = getInitProcess();
 
 	// If prefix's init is not running, start it up
 	if (pidInit == 0)
@@ -591,6 +732,22 @@ int main(int argc, char ** argv)
 				(int)orphanedInit, prefix);
 			return 1;
 		}
+		if (g_mode == LAUNCHER_MODE_NONROOT)
+		{
+			pid_t server = 0;
+			int count = countOrphans(&server);
+
+			if (count < 0)
+				fprintf(stderr, "Cannot inspect running processes: %s\n", strerror(errno));
+			else if (server != 0)
+				fprintf(stderr, "darlingserver %d is running for %s; not starting a second one.\n", (int) server, prefix);
+			else if (count > 0)
+				fprintf(stderr,
+					"Processes of %s are still running but their darlingserver has exited.\n"
+					"Run 'darling shutdown' to stop them before starting the container again.\n", prefix);
+			if (count != 0 || server != 0)
+				return 1;
+		}
 
 		char socketPath[4096];
 		
@@ -602,6 +759,10 @@ int main(int argc, char ** argv)
 		unlink(socketPath);
 		restoreRootIds();
 		
+		useInvokingIds();
+		g_prefixWasUsed = launcherPrefixWasUsed(prefix);
+		restoreRootIds();
+
 		setupWorkdir();
 		pidInit = spawnInitProcess();
 		putInitPid(pidInit);
@@ -631,6 +792,7 @@ int main(int argc, char ** argv)
 			return 1;
 		}
 	}
+	unlockContainerStart(startLock);
 
 	// A container belongs to the mode that started it. Talking to the shellspawn of one started in
 	// another mode would give a shell with the wrong ids and mounts, so refuse and ask to stop it.
@@ -726,6 +888,20 @@ static int removeWorkdirCommand(void)
 		useInvokingIds();
 		scan = launcherFindOrphanedInit("/proc", prefix, g_originalUid, g_mldrPath, &live);
 		restoreRootIds();
+	}
+	if (scan == 0 && g_mode == LAUNCHER_MODE_NONROOT)
+	{
+		pid_t server = 0;
+		int count = countOrphans(&server);
+
+		if (count > 0 || server != 0)
+		{
+			fprintf(stderr, "Processes of %s are still running: stop them with 'darling shutdown' first.\n", prefix);
+			close(workFd);
+			close(parentFd);
+			return 1;
+		}
+		scan = count;
 	}
 	if (scan != 0)
 	{
@@ -1083,6 +1259,8 @@ static void signalHandler(int signo)
 {
 	int forwarded = signo;
 	bool terminate = false;
+	// The interrupted code may be about to look at it.
+	int savedErrno = errno;
 
 	// Forward window size changes
 	if (signo == SIGWINCH && pty_master != -1)
@@ -1091,6 +1269,7 @@ static void signalHandler(int signo)
 
 		ioctl(0, TIOCGWINSZ, &win);
 		ioctl(pty_master, TIOCSWINSZ, &win);
+		errno = savedErrno;
 		return;
 	}
 
@@ -1110,14 +1289,69 @@ static void signalHandler(int signo)
 	if (pty_master == -1 && signo == SIGINT)
 		forwarded = SIGTERM;
 
-	// The guest gets the signal even when the launcher goes away.
-	pushShellspawnCommandData(_shSockfd, SHELLSPAWN_SIGNAL, &forwarded, sizeof(forwarded));
+	// The guest gets the signal even when the launcher goes away. shellspawn closes the socket once the
+	// guest has ended; that is no error here, as shellLoop() may still be passing on the last output.
+	char command[sizeof(struct shellspawn_cmd) + sizeof(forwarded)];
+	struct shellspawn_cmd header = { .cmd = SHELLSPAWN_SIGNAL, .data_length = sizeof(forwarded) };
+
+	memcpy(command, &header, sizeof(header));
+	memcpy(command + sizeof(header), &forwarded, sizeof(forwarded));
+	send(_shSockfd, command, sizeof(command), MSG_NOSIGNAL);
 
 	if (terminate)
 	{
 		// Only async-signal-safe calls from here on.
 		restoreTermios();
 		_exit(128 + signo);
+	}
+	errno = savedErrno;
+}
+
+// A signal can cut a write short, and stdout may be non-blocking: it can share its file description
+// with any other program's. Output is given up only on a real error.
+static void writeAll(int fd, const char* buf, size_t length)
+{
+	while (length > 0)
+	{
+		ssize_t written = write(fd, buf, length);
+
+		if (written > 0)
+		{
+			buf += written;
+			length -= written;
+		}
+		else if (written < 0 && errno == EAGAIN)
+		{
+			struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+
+			poll(&pfd, 1, -1);
+		}
+		else if (written == 0 || errno != EINTR)
+			return;
+	}
+}
+
+// Far more than a pty holds, so a process left running that keeps writing cannot keep the launcher.
+#define PTY_DRAIN_LIMIT (1024 * 1024)
+
+// The exit status can arrive while output is still queued in the pty: copy it until the pty is empty
+// or closed. A process left running may hold the slave open, so do not wait for an end of file.
+static void drainOutput(int master)
+{
+	char buf[4096];
+	size_t total = 0;
+
+	while (total < PTY_DRAIN_LIMIT)
+	{
+		ssize_t rd = read(master, buf, sizeof(buf));
+
+		if (rd > 0)
+		{
+			writeAll(STDOUT_FILENO, buf, rd);
+			total += rd;
+		}
+		else if (rd == 0 || errno != EINTR)
+			break;
 	}
 }
 
@@ -1126,6 +1360,9 @@ static void shellLoop(int sockfd, int master)
 	struct sigaction sa;
 	struct pollfd pfds[3];
 	const int fdcount = (master != -1) ? 3 : 1; // do we do pty proxying?
+	// Input read from stdin that the pty has not taken yet.
+	char input[4096];
+	size_t inputStart = 0, inputEnd = 0;
 
 	// Vars for signal handler
 	_shSockfd = sockfd;
@@ -1157,6 +1394,11 @@ static void shellLoop(int sockfd, int master)
 	{
 		char buf[4096];
 
+		// Read no more input until the guest has taken what there is. Waiting for that in write()
+		// instead could deadlock with a guest that is itself waiting for its output to be read.
+		pfds[1].fd = inputStart < inputEnd ? -1 : STDIN_FILENO;
+		pfds[2].events = inputStart < inputEnd ? POLLIN | POLLOUT : POLLIN;
+
 		if (poll(pfds, fdcount, -1) < 0)
 		{
 			if (errno != EINTR)
@@ -1173,7 +1415,7 @@ static void shellLoop(int sockfd, int master)
 			{
 				rd = read(master, buf, sizeof(buf));
 				if (rd > 0)
-					write(STDOUT_FILENO, buf, rd);
+					writeAll(STDOUT_FILENO, buf, rd);
 			}
 			while (rd == sizeof(buf));
 		}
@@ -1181,34 +1423,44 @@ static void shellLoop(int sockfd, int master)
 		if (pfds[1].revents & POLLIN)
 		{
 			int rd = 0;
-			do
-			{
-				if (ioctl(STDIN_FILENO, FIONREAD, &rd) < 0) {
-					perror("ioctl");
-					exit(1);
-				}
-				if (rd > sizeof(buf)) {
-					rd = sizeof(buf);
-				}
-				rd = read(STDIN_FILENO, buf, rd);
-				if (rd > 0)
-					write(master, buf, rd);
-				else {
-					perror("read");
-					exit(1);
-				}
+
+			if (ioctl(STDIN_FILENO, FIONREAD, &rd) < 0) {
+				perror("ioctl");
+				exit(1);
 			}
-			while (rd == sizeof(buf));
+			if (rd > sizeof(input)) {
+				rd = sizeof(input);
+			}
+			rd = read(STDIN_FILENO, input, rd);
+			if (rd > 0) {
+				inputStart = 0;
+				inputEnd = rd;
+			}
+			else if (rd == 0 || (errno != EAGAIN && errno != EINTR)) {
+				perror("read");
+				exit(1);
+			}
+		}
+
+		if (inputStart < inputEnd)
+		{
+			ssize_t written = write(master, input + inputStart, inputEnd - inputStart);
+
+			if (written > 0)
+				inputStart += written;
+			else if (written < 0 && errno != EAGAIN && errno != EINTR)
+				inputStart = inputEnd;
 		}
 
 		if (pfds[0].revents & (POLLHUP | POLLIN))
 		{
 			int exitStatus;
 			
-			if (read(sockfd, &exitStatus, sizeof(int)) == sizeof(int))
-				exit(exitStatus);
-			else
-				exit(1);
+			if (read(sockfd, &exitStatus, sizeof(int)) != sizeof(int))
+				exitStatus = 1;
+			if (master != -1)
+				drainOutput(master);
+			exit(exitStatus);
 		}
 	}
 }
@@ -1397,6 +1649,11 @@ void setupShellspawnEnv(int sockfd)
 	};
 
 	char buffer2[4096];
+	const bool cleanEnv = launcherSettingEnabled(getenv("DARLING_CLEAN_ENV"));
+
+	// shellspawn's own environment is that of whoever started the container
+	if (cleanEnv)
+		pushShellspawnCommand(sockfd, SHELLSPAWN_CLEARENV, NULL);
 
 	// Push environment variables
 	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, 
@@ -1435,7 +1692,7 @@ void setupShellspawnEnv(int sockfd)
 			}
 		}
 
-		if (skip_it || !launcherGuestMayGet(var)) {
+		if (skip_it || !launcherGuestMayGet(var) || (cleanEnv && !launcherCleanEnvKeeps(var))) {
 			continue;
 		}
 
@@ -1563,14 +1820,20 @@ void showHelp(const char* argv0)
 	fprintf(stderr, "\t%s shell [arguments...]\n", argv0);
 	fprintf(stderr, "\t%s exec <program-path> [arguments...]\n", argv0);
 	fprintf(stderr, "\t%s open [-a application] <file>...\n", argv0);
+	fprintf(stderr, "\t%s prefix <create|update|delete|detect> [--prefix DIRECTORY] [--json]\n", argv0);
+	fprintf(stderr, "\t%s status [--json]\n", argv0);
 	fprintf(stderr, "\t%s shutdown\n", argv0);
 	fprintf(stderr, "\t%s remove-workdir\n", argv0);
 	fprintf(stderr, "\n");
 	fprintf(stderr, "'open' opens files of the host in Darling, as open(1) does there.\n");
+	fprintf(stderr, "'status' reports what this launcher is, which mode it would run in and where it would get stuck; it reads only, needs no prefix and works in every mode. '--json' prints it as one JSON object, and '--version --json' prints the same document.\n");
 	fprintf(stderr, "'remove-workdir' removes the prefix's overlay work directory (<prefix>.workdir), also after the prefix was deleted.\n\n");
 	fprintf(stderr, "Environment variables:\n"
 		"DPREFIX - specifies the location of Darling prefix as an absolute path, defaults to ~/.darling\n"
-		"DARLING_PROFILE - selects an isolated named prefix at ~/.darling.<name>\n");
+		"DARLING_PROFILE - selects an isolated named prefix at ~/.darling.<name>\n"
+		"DARLING_CLEAN_ENV=1 - passes a command only the terminal, locale, user, display, sound, GPU and DARLING_\n"
+		"  variables; add others with 'darling shell env NAME=value <command>'.\n"
+		"  Applications opened through launchd ('open') are not covered.\n");
 }
 
 void showVersion(const char* argv0) {
@@ -1797,6 +2060,381 @@ static bool commandInPath(const char* name)
 	return found;
 }
 
+// ----------------------------------------------------------------------------------------------
+// `darling status`
+//
+// Everything below reads: the launcher's own files, the prefix, the image, /proc and the two
+// controls a host publishes. Nothing is created, mounted or changed, and no id is switched: stat()
+// and access() answer as the invoking user already, which is the question a caller asks ("what can
+// this user do"), and they stay correct whether the launcher is installed setuid or not.
+
+static const char* statusPrefixStateName(enum darling_prefix_state state)
+{
+	switch (state)
+	{
+		case DARLING_PREFIX_STATE_EMPTY:
+			return "empty";
+		case DARLING_PREFIX_STATE_INITIALIZED:
+			return "initialized";
+		case DARLING_PREFIX_STATE_UNINITIALIZED:
+			return "uninitialized";
+		default:
+			return "inspection-error";
+	}
+}
+
+// Splits a comma-separated list in place into pointers, for the JSON writer's array fields.
+static size_t statusSplitList(char* text, const char** items, size_t max)
+{
+	size_t count = 0;
+	char* saveptr = NULL;
+
+	if (text == NULL || text[0] == '\0')
+		return 0;
+
+	for (char* item = strtok_r(text, ",", &saveptr); item != NULL && count < max; item = strtok_r(NULL, ",", &saveptr))
+		items[count++] = item;
+
+	return count;
+}
+
+// The mode of the container that runs now, where the server's id map and owner say so: a single-id
+// map is the rootless launcher's user namespace, and the initial map owned by root is the root mode.
+// A server that runs as the user in the initial namespace is the same process in the root mode (the
+// setuid launcher hands the server over to the user) and in the non-root mode, so nothing known tells
+// them apart and the answer is NULL (unknown) instead of a guess.
+static const char* statusContainerMode(long pid, uid_t invokingUser)
+{
+	char path[64];
+	char map[128];
+	char expected[64];
+	struct stat st;
+
+	snprintf(path, sizeof(path), "/proc/%ld", pid);
+	if (stat(path, &st) != 0)
+		return NULL;
+
+	snprintf(path, sizeof(path), "/proc/%ld/uid_map", pid);
+	snprintf(expected, sizeof(expected), "0 %u 1", (unsigned) invokingUser);
+	if (launcherStatusReadLine(path, map, sizeof(map)) && strcmp(map, expected) == 0)
+		return "rootless";
+
+	return st.st_uid == 0 ? "root" : NULL;
+}
+
+static void statusWriteHuman(FILE* out, const struct launcher_status_facts* facts)
+{
+	fprintf(out, "darling %s%s%s installed in %s\n",
+		facts->branch != NULL ? facts->branch : "unknown branch",
+		facts->commit != NULL ? " @ " : "",
+		facts->commit != NULL ? facts->commit : "",
+		facts->installPrefix != NULL ? facts->installPrefix : "an unknown directory");
+
+	fprintf(out, "mode: %s (%s), started %s%s\n",
+		launcherStatusModeName(facts->mode),
+		facts->modeReason != NULL ? facts->modeReason : "unknown reason",
+		facts->privilege != NULL ? facts->privilege : "unknown",
+		facts->setuidInstall ? ", installed setuid" : "");
+
+	if (facts->prefix == NULL)
+		fprintf(out, "prefix: none (%s)\n", facts->prefixError != NULL ? facts->prefixError : "it cannot be determined");
+	else
+		fprintf(out, "prefix: %s - %s, %s, %s; filesystem mode: %s (%s)\n",
+			facts->prefix,
+			facts->prefixState != NULL ? facts->prefixState : "unknown state",
+			facts->prefixOwnedByUser ? "owned by you" : "not owned by you",
+			facts->prefixWritable ? "writable" : "not writable",
+			facts->fsMode != NULL ? facts->fsMode : "unknown",
+			facts->fsModeSource != NULL ? facts->fsModeSource : "unknown source");
+
+	if (facts->imagePath != NULL)
+		fprintf(out, "image: %s - %s%s; slices: %s; emulators: %s\n",
+			facts->imagePath,
+			facts->imageExists ? "present" : "missing",
+			facts->imageOwnedByUser ? ", owned by you" : ", not owned by you",
+			facts->sliceCount != 0 ? "some" : "none",
+			facts->emulatorCount != 0 ? "some" : "none");
+
+	if (facts->containerRunning)
+		fprintf(out, "container: running (pid %ld, %s)\n", facts->containerPid, facts->containerMode != NULL ? facts->containerMode : "mode unknown");
+	else
+		fprintf(out, "container: not running\n");
+
+	fprintf(out, "host: user namespaces %s%s, binfmt_misc %s, muvm %s, fuse-overlayfs %s\n",
+		facts->usernsAllowed ? "allowed" : "not allowed",
+		facts->apparmorRestrictsUserns ? " (AppArmor restricts them)" : "",
+		facts->binfmtMachoRegistered ? "registered" : "not registered",
+		facts->muvmAvailable ? "present" : "absent",
+		facts->fuseOverlayfsAvailable ? "usable" : "unusable");
+
+	for (size_t i = 0; i < facts->warningCount; ++i)
+		fprintf(out, "warning: %s\n", facts->warnings[i]);
+}
+
+static int statusCommand(int argc, char** argv)
+{
+	struct launcher_status_facts facts;
+	char exePath[4096] = {0};
+	char installPrefix[4096] = {0};
+	char libexecPath[4096] = {0};
+	char slices[256] = {0};
+	char emulators[256] = {0};
+	char recordedFsMode[64] = {0};
+	char shellspawnPath[4200] = {0};
+	char prefixPath[4096] = {0};
+	char bwrapPathBuffer[4096] = {0};
+	char pulseRuntimeBuffer[4200] = {0};
+	char pulseCookieBuffer[4200] = {0};
+	char pipewireSocketBuffer[4200] = {0};
+	char dbusSocketBuffer[4200] = {0};
+	const char* sliceList[LAUNCHER_STATUS_MAX_ITEMS];
+	const char* emulatorList[LAUNCHER_STATUS_MAX_ITEMS];
+	const char* warnings[4];
+	const char* imagePath = NULL;
+	size_t warningCount = 0;
+	struct stat st;
+	bool json = false;
+	enum launcher_privilege privilege;
+	enum launcher_mode mode;
+	enum darling_prefix_error prefixError;
+	char* prefix = NULL;
+
+	for (int i = 2; i < argc; ++i)
+	{
+		if (strcmp(argv[i], "--json") == 0)
+			json = true;
+		else
+		{
+			fprintf(stderr, "darling status: unknown option %s\n", argv[i]);
+			fprintf(stderr, "Usage: %s status [--json]\n", argv[0]);
+			return EX_USAGE;
+		}
+	}
+
+	memset(&facts, 0, sizeof(facts));
+
+	// What this launcher is and where it is installed. The install prefix comes from the launcher's own
+	// path in the unprivileged modes (see launcherInstallPrefix()), exactly as when a container starts.
+	{
+		ssize_t length = readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
+		exePath[length > 0 ? length : 0] = '\0';
+	}
+
+	privilege = launcherClassifyPrivilege(geteuid() == 0, getauxval(AT_SECURE) != 0, hasCapabilities());
+	mode = launcherSelectMode(privilege == LAUNCHER_PRIVILEGED, getenv("DARLING_NONROOT"), getenv("DARLING_ROOTLESS"), LAUNCHER_DEFAULT_NONROOT);
+
+	if (launcherInstallPrefix(mode, INSTALL_PREFIX, exePath[0] == '/' ? exePath : NULL, installPrefix, sizeof(installPrefix)))
+	{
+		snprintf(libexecPath, sizeof(libexecPath), "%s/libexec/darling", installPrefix);
+		facts.installPrefix = installPrefix;
+		facts.libexecPath = libexecPath;
+	}
+
+	if (stat(exePath, &st) == 0)
+		facts.setuidInstall = (st.st_mode & S_ISUID) != 0;
+
+	facts.branch = GIT_BRANCH;
+	facts.commit = GIT_COMMIT_HASH;
+	facts.mode = mode;
+	facts.privilege = privilege == LAUNCHER_PRIVILEGED ? "privileged"
+		: privilege == LAUNCHER_PRIVILEGED_NOT_ROOT ? "privileged-not-root" : "unprivileged";
+
+	if (privilege == LAUNCHER_PRIVILEGED)
+		facts.modeReason = "setuid-install";
+	else if (launcherSettingEnabled(getenv("DARLING_NONROOT")))
+		facts.modeReason = "DARLING_NONROOT";
+	else if (launcherSettingEnabled(getenv("DARLING_ROOTLESS")))
+		facts.modeReason = "DARLING_ROOTLESS";
+	else if (mode == LAUNCHER_MODE_NONROOT)
+		facts.modeReason = "default-nonroot";
+	else if (LAUNCHER_DEFAULT_NONROOT && exePath[0] == '/' && access(installPrefix, W_OK) == 0)
+		facts.modeReason = "user-owned-install";
+	else
+		facts.modeReason = "none";
+
+	// What this host allows. A control a kernel does not publish is answered with what its absence
+	// means: unprivileged user namespaces are allowed unless the sysctl says otherwise, and AppArmor
+	// restricts them only where its control exists and is on.
+	facts.apparmorRestrictsUserns = launcherStatusReadBool("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", false);
+	facts.usernsAllowed = launcherStatusReadBool("/proc/sys/kernel/unprivileged_userns_clone", true) && !facts.apparmorRestrictsUserns;
+	facts.binfmtMachoRegistered = launcherStatusBinftmMachoRegistered("/proc/sys/fs/binfmt_misc");
+	facts.muvmAvailable = launcherStatusInPath("muvm", getenv("PATH"));
+	facts.fuseOverlayfsAvailable = launcherStatusInPath("fuse-overlayfs", getenv("PATH")) && access("/dev/fuse", R_OK | W_OK) == 0;
+
+	// The bubblewrap the optional sandbox would look for, on the same fixed list darlingserver passes
+	// to BwrapSandbox::findBubblewrap(): what is reported here has to be what the container would get.
+	if (launcherStatusFindBubblewrap("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			bwrapPathBuffer, sizeof(bwrapPathBuffer)))
+	{
+		facts.bwrapAvailable = true;
+		facts.bwrapPath = bwrapPathBuffer;
+	}
+
+	// The session the container would get: the environment the launcher passes on, plus the two things
+	// it resolves itself (the PulseAudio server and cookie, see launcher-pulse.c), so that a launcher
+	// can ask whether a GUI or an audio client has anything to talk to before starting one.
+	facts.xdgRuntimeDir = getenv("XDG_RUNTIME_DIR");
+	facts.displayX11 = getenv("DISPLAY") != NULL && getenv("DISPLAY")[0] != '\0';
+	facts.displayWayland = getenv("WAYLAND_DISPLAY") != NULL && getenv("WAYLAND_DISPLAY")[0] != '\0';
+	launcherStatusDisplayBackend(getenv("DARLING_APPKIT_BACKEND"), getenv("DISPLAY"),
+		getenv("WAYLAND_DISPLAY"), &facts.displayBackend, &facts.displaySource);
+
+	facts.pulseServer = getenv("PULSE_SERVER");
+	{
+		struct launcher_pulse_env pulse;
+
+		memset(&pulse, 0, sizeof(pulse));
+		launcherFindPulse(getenv("HOME"), getenv("XDG_RUNTIME_DIR"), getenv("PULSE_SERVER"),
+			getenv("PULSE_RUNTIME_PATH"), getenv("PULSE_COOKIE"), &pulse);
+
+		if (strncmp(pulse.runtimePath, "PULSE_RUNTIME_PATH=", 19) == 0
+			&& snprintf(pulseRuntimeBuffer, sizeof(pulseRuntimeBuffer), "%s", pulse.runtimePath + 19) < (int) sizeof(pulseRuntimeBuffer))
+			facts.pulseRuntimePath = pulseRuntimeBuffer;
+
+		if (strncmp(pulse.cookie, "PULSE_COOKIE=", 13) == 0
+			&& snprintf(pulseCookieBuffer, sizeof(pulseCookieBuffer), "%s", pulse.cookie + 13) < (int) sizeof(pulseCookieBuffer))
+		{
+			facts.pulseCookie = pulseCookieBuffer;
+			facts.pulseCookieExists = access(pulseCookieBuffer, R_OK) == 0;
+		}
+	}
+
+	// PipeWire is the guest's other audio and camera backend (AVFoundation's PipeWire backend and the
+	// emulator's hostlib both reach the host's library), and the default remote is a socket in the
+	// runtime directory.
+	facts.pipewireRemote = getenv("PIPEWIRE_REMOTE");
+	if (getenv("XDG_RUNTIME_DIR") != NULL && getenv("XDG_RUNTIME_DIR")[0] != '\0'
+		&& snprintf(pipewireSocketBuffer, sizeof(pipewireSocketBuffer), "%s/pipewire-0", getenv("XDG_RUNTIME_DIR")) < (int) sizeof(pipewireSocketBuffer))
+	{
+		facts.pipewireSocket = pipewireSocketBuffer;
+		facts.pipewireSocketExists = launcherStatusPathIsSocket(pipewireSocketBuffer);
+	}
+
+	facts.dbusAddress = getenv("DBUS_SESSION_BUS_ADDRESS");
+	if (launcherStatusDbusSocket(facts.dbusAddress, dbusSocketBuffer, sizeof(dbusSocketBuffer)))
+	{
+		facts.dbusSocket = dbusSocketBuffer;
+		facts.dbusSocketExists = launcherStatusPathIsSocket(dbusSocketBuffer);
+	}
+
+	// The prefix: the same selection, validation and classification the launcher itself uses.
+	prefix = darlingSelectPrefix(getenv("DPREFIX"), getenv("DARLING_PROFILE"), getenv("HOME"), &prefixError);
+	if (prefix == NULL)
+	{
+		facts.prefixError = darlingPrefixError(prefixError);
+		facts.prefixState = "absent";
+	}
+	else
+	{
+		facts.prefix = snprintf(prefixPath, sizeof(prefixPath), "%s", prefix) < (int) sizeof(prefixPath) ? prefixPath : NULL;
+		facts.prefixOwnedByUser = stat(prefix, &st) == 0 && st.st_uid == getuid();
+		facts.prefixWritable = access(prefix, W_OK) == 0;
+		launcherMarkerRead(prefix, &facts.marker);
+		facts.prefixState = stat(prefix, &st) != 0 ? "absent" : statusPrefixStateName(darlingClassifyPrefix(prefix));
+
+		snprintf(shellspawnPath, sizeof(shellspawnPath), "%s" SHELLSPAWN_SOCKPATH, prefix);
+		facts.shellspawnSocket = shellspawnPath;
+		facts.shellspawnSocketExists = access(shellspawnPath, F_OK) == 0;
+
+		{
+			char fsModePath[4200];
+			char pidPath[4200];
+			long pid;
+
+			snprintf(fsModePath, sizeof(fsModePath), "%s" FSMODE_FILE, prefix);
+			if (launcherStatusReadLine(fsModePath, recordedFsMode, sizeof(recordedFsMode)))
+				facts.recordedFsMode = recordedFsMode;
+
+			// darlingserver writes its pid here when it starts (see waitForServerSocket()).
+			snprintf(pidPath, sizeof(pidPath), "%s/.init.pid", prefix);
+			pid = launcherStatusReadPid(pidPath);
+			if (pid > 0 && kill((pid_t) pid, 0) == 0)
+			{
+				facts.containerRunning = true;
+				facts.containerPid = pid;
+				facts.containerMode = statusContainerMode(pid, getuid());
+			}
+			else
+			{
+				facts.containerPid = -1;
+			}
+		}
+	}
+
+	if (!facts.containerRunning)
+		facts.containerPid = -1;
+
+	// The filesystem mode the prefix would be assembled in. The server decides again for itself (it
+	// knows about WSL 1, a recorded mode and a failed mount); this is what the launcher asks for.
+	if (mode == LAUNCHER_MODE_NONROOT)
+	{
+		facts.fsMode = "copy";
+		facts.fsModeSource = "nonroot";
+	}
+	else if (getenv("DARLING_NOOVERLAYFS") != NULL)
+	{
+		facts.fsMode = launcherSettingEnabled(getenv("DARLING_NOOVERLAYFS")) ? "copy" : "overlayfs";
+		facts.fsModeSource = "DARLING_NOOVERLAYFS";
+	}
+	else if (facts.recordedFsMode != NULL)
+	{
+		facts.fsMode = facts.recordedFsMode;
+		facts.fsModeSource = "recorded";
+	}
+	else
+	{
+		facts.fsMode = "overlayfs";
+		facts.fsModeSource = "default";
+	}
+
+	// The image and what it can run. The slices come from the core library every guest links.
+	if (libexecPath[0] != '\0')
+	{
+		char corePath[4300];
+		char emulatorDir[4300];
+
+		snprintf(corePath, sizeof(corePath), "%s/usr/lib/system/libsystem_kernel.dylib", libexecPath);
+		snprintf(emulatorDir, sizeof(emulatorDir), "%s/lib", libexecPath);
+
+		imagePath = libexecPath;
+		facts.imagePath = imagePath;
+		facts.imageExists = stat(libexecPath, &st) == 0;
+		facts.imageOwnedByUser = facts.imageExists && st.st_uid == getuid();
+		facts.imageWritable = access(libexecPath, W_OK) == 0;
+
+		launcherStatusFatSlices(corePath, slices, sizeof(slices));
+		launcherStatusEmulatorBackends(emulatorDir, emulators, sizeof(emulators));
+		facts.sliceCount = statusSplitList(slices, sliceList, LAUNCHER_STATUS_MAX_ITEMS);
+		facts.slices = facts.sliceCount != 0 ? sliceList : NULL;
+		facts.emulatorCount = statusSplitList(emulators, emulatorList, LAUNCHER_STATUS_MAX_ITEMS);
+		facts.emulators = facts.emulatorCount != 0 ? emulatorList : NULL;
+	}
+
+	// The name the container gives this user: the same choice the launcher makes when it starts one
+	// (launcherPickLoginName()), so that a launcher can build the guest's paths from it.
+	if (lookUpLoginName())
+		facts.guestUser = g_loginName;
+
+	// The two situations in which a container will start and then fail in a confusing place.
+	if (mode != LAUNCHER_MODE_ROOT && facts.imageExists && !facts.imageOwnedByUser && !facts.imageWritable)
+		warnings[warningCount++] = "the system image is not yours to write, so a guest cannot modify a file that came with it; install Darling into a directory of your own, or run with DARLING_NONROOT=1";
+	if (mode == LAUNCHER_MODE_ROOTLESS && facts.apparmorRestrictsUserns)
+		warnings[warningCount++] = "this host lets you create a user namespace but not use it (AppArmor); allow it for the darling launcher in a profile, or run with DARLING_NONROOT=1";
+	if (facts.prefix != NULL && !facts.prefixWritable)
+		warnings[warningCount++] = "the prefix is not writable by you";
+
+	facts.warnings = warningCount != 0 ? warnings : NULL;
+	facts.warningCount = warningCount;
+
+	if (json)
+		launcherStatusWriteJson(stdout, &facts);
+	else
+		statusWriteHuman(stdout, &facts);
+
+	// Standing still is not an error: `status` answered.
+	return EXIT_SUCCESS;
+}
+
 // Records the filesystem mode in the prefix, where darlingserver looks for it
 static bool recordFsMode(const char* mode)
 {
@@ -1859,6 +2497,11 @@ int chooseFsMode(void)
 	fprintf(stderr, "\nDarling could not set up the prefix %s with the current filesystem mode.\n", prefix);
 	fprintf(stderr, "The kernel's overlayfs cannot be used if the prefix is on a network or similar filesystem, such as NFS.\n");
 
+	// for a prefix that has been used
+	const char* const copyWarning = "Copy mode cannot be undone on this used prefix: its files and links that are older than the Darling\n"
+		"image's, also system files that you or an installer changed, are replaced, and files you deleted\n"
+		"show up as device files.\n";
+
 	if (!isatty(STDIN_FILENO))
 	{
 		// Nobody to ask: go on to the next mode that can work here, unless the mode was chosen in the
@@ -1869,6 +2512,15 @@ int chooseFsMode(void)
 			bool fuseUsable = commandInPath("fuse-overlayfs") && access("/dev/fuse", R_OK | W_OK) == 0;
 			const char* next = launcherNextFsMode(readFsMode(recorded, sizeof(recorded)) ? recorded : NULL, fuseUsable);
 
+			// fuse-overlayfs keeps a used prefix as it is; copy mode does not, so the user has to ask for it
+			if (g_prefixWasUsed && next != NULL && strcmp(next, "copy") == 0)
+			{
+				fprintf(stderr, "This prefix has been used, so it is not switched to copy mode by itself. Start it where it\n"
+					"last worked, or use another DPREFIX here. If %s%s holds 'fuse-overlayfs' that the\n"
+					"launcher wrote, removing the file returns to the kernel's overlayfs.\n", prefix, FSMODE_FILE);
+				next = NULL;
+			}
+
 			if (next != NULL && recordFsMode(next))
 			{
 				fprintf(stderr, "Trying the '%s' mode instead (recorded in %s%s).\n\n", next, prefix, FSMODE_FILE);
@@ -1876,6 +2528,8 @@ int chooseFsMode(void)
 			}
 		}
 		fprintf(stderr, "To select a different mode, write one of 'overlayfs', 'fuse-overlayfs' or 'copy' into %s%s\n", prefix, FSMODE_FILE);
+		if (g_prefixWasUsed)
+			fputs(copyWarning, stderr);
 		exit(1);
 	}
 
@@ -1884,6 +2538,8 @@ int chooseFsMode(void)
 	fprintf(stderr, "  2) fuse-overlayfs  userspace overlay filesystem; works on more filesystems, but needs the fuse-overlayfs tool%s\n",
 		commandInPath("fuse-overlayfs") ? "" : " (NOT FOUND in PATH)");
 	fprintf(stderr, "  3) copy            copy the system into the prefix; works anywhere, but uses more disk space\n");
+	if (g_prefixWasUsed)
+		fputs(copyWarning, stderr);
 	fprintf(stderr, "Choice [1-3]: ");
 
 	if (fgets(answer, sizeof(answer), stdin) == NULL)
@@ -1899,6 +2555,39 @@ int chooseFsMode(void)
 	if (!recordFsMode(modes[choice - 1]))
 		exit(1);
 	return 1;
+}
+
+// Takes the lock that serializes starting the prefix's container, waiting for another launcher that
+// holds it. Returns the descriptor, or -1 if there is no lock file to be had (the start then goes on
+// without it, as before). The file stays in the prefix; the lock ends with the descriptor or the process.
+int lockContainerStart(void)
+{
+	char path[4096];
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/.start.lock", prefix);
+	useInvokingIds();
+	fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	restoreRootIds();
+	if (fd < 0)
+		return -1;
+	while (flock(fd, LOCK_EX) != 0)
+	{
+		if (errno != EINTR)
+		{
+			close(fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
+void unlockContainerStart(int fd)
+{
+	if (fd < 0)
+		return;
+	flock(fd, LOCK_UN);
+	close(fd);
 }
 
 void putInitPid(pid_t pidInit)
@@ -2261,6 +2950,14 @@ void setupPrefix()
 		exit(1);
 	}
 
+	// NonRoot copies the lower directories only after the launcher's
+	// shared-temp mode repair. A read-only lower must not supply their modes.
+	if (g_mode == LAUNCHER_MODE_NONROOT && !launcherCreateCopyTmpDirs(prefix))
+	{
+		fprintf(stderr, "Cannot create temporary directories in the new prefix %s\n", prefix);
+		exit(1);
+	}
+
 	writeAccountFiles();
 
 	restoreRootIds();
@@ -2513,6 +3210,21 @@ void ensureGlobalPreferences()
 	restoreRootIds();
 }
 
+// macOS has /tmp and /var as links to /private/tmp and /private/var, and the guest's install layout has the
+// same links. A prefix made by an older launcher (and one that was just set up, which starts with
+// directories) has directories of its own that hide them, so a file is at /tmp/x and not at /private/tmp/x.
+// They are replaced by the links, their contents moved, when no container is running and everything can
+// be moved; otherwise the prefix is left as it is.
+void ensureSystemDirLinks()
+{
+	if (getInitProcess() != 0)
+		return;
+
+	useInvokingIds();
+	launcherLinkPrefixSystemDirs(prefix);
+	restoreRootIds();
+}
+
 // The shared temporary directories are 01777 on macOS (every user may create files there, only the
 // owner may delete them). Directories the prefix made earlier with 0755 are repaired when no
 // container is running, where a change made from outside is not seen reliably.
@@ -2524,6 +3236,25 @@ void ensureSharedTmpModes()
 	useInvokingIds();
 	launcherEnsureSharedTmpModes(prefix, geteuid());
 	restoreRootIds();
+}
+
+// Removes .init.pid if the process it names is gone. A process that runs but cannot be inspected (hidepid,
+// for one, which can also report it as missing) may be the server: keep the file and give up.
+static void forgetExitedInit(pid_t pid, const char* pidPath, const char* procFile)
+{
+	const int error = errno;
+
+	// the open's own error does not tell: ask again whether the process exists
+	if (kill(pid, 0) == -1 && errno == ESRCH)
+	{
+		unlink(pidPath);
+		return;
+	}
+	fprintf(stderr, "Cannot read %s: %s\n"
+		"Process %d, named in %s, cannot be checked. If it is not this prefix's darlingserver, remove that file. "
+		"If it is, stop it with `kill %d`.\n",
+		procFile, strerror(error), (int)pid, pidPath, (int)pid);
+	exit(1);
 }
 
 static pid_t findInitProcess(void)
@@ -2553,6 +3284,13 @@ static pid_t findInitProcess(void)
 	}
 	fclose(fp);
 	pid = (pid_t) pid_i;
+
+	// kill() takes 0 and negative numbers as process groups.
+	if (pid <= 0)
+	{
+		unlink(pidPath);
+		return 0;
+	}
 
 	// Does the process exist?
 	if (kill(pid, 0) == -1)
@@ -2586,7 +3324,7 @@ static pid_t findInitProcess(void)
 	fp = fopen(procBuf, "r");
 	if (fp == NULL)
 	{
-		unlink(pidPath);
+		forgetExitedInit(pid, pidPath, procBuf);
 		return 0;
 	}
 
@@ -2655,7 +3393,7 @@ static pid_t findInitProcess(void)
 		fp = fopen(procBuf, "r");
 		if (fp == NULL)
 		{
-			unlink(pidPath);
+			forgetExitedInit(pid, pidPath, procBuf);
 			return 0;
 		}
 
@@ -2700,6 +3438,351 @@ pid_t getInitProcess()
 	restoreRootIds();
 
 	return pid;
+}
+
+// ----------------------------------------------------------------------------------------------
+// `darling prefix`
+//
+// What a launcher, a script or a user does with a prefix outside a running container: make one,
+// bring an existing one up to date, remove one, or ask what a directory is. `create` is the prefix
+// part of a normal start and then stops, `update` is Darling's `wineboot -u`, `delete` refuses to
+// run while the prefix has a container and only ever removes a directory that is a Darling prefix,
+// and `detect` answers for any directory, including a prefix an older launcher made (those carry no
+// marker; see launcher-marker.h).
+
+static void prefixUsage(FILE* out, const char* argv0)
+{
+	fprintf(out,
+		"Usage: %s prefix <command> [--prefix DIRECTORY] [--json]\n"
+		"\n"
+		"  create   create and initialize a prefix (the prefix part of a normal start)\n"
+		"  update   run the setup of an existing prefix again, and adopt the marker of an older one\n"
+		"  delete   remove the prefix and its work directory (needs --force, and no running container)\n"
+		"  detect   say what a directory is: a Darling prefix, an empty directory, or neither\n"
+		"\n"
+		"The directory may be given as --prefix DIRECTORY or on its own; without either, the prefix is\n"
+		"the one DPREFIX or DARLING_PROFILE names.\n"
+		"detect exits 0 for a Darling prefix and 1 for anything else, so it can be used in a test.\n",
+		argv0);
+}
+
+// What a prefix command works from: what the directory is, and where its work directory is.
+struct prefix_facts
+{
+	const char* path;
+	bool exists;
+	enum darling_prefix_state state;
+	enum launcher_prefix_kind kind;
+	struct launcher_marker marker;
+	char workdir[4200];
+	bool workdirExists;
+};
+
+static void prefixGather(const char* path, struct prefix_facts* facts)
+{
+	struct stat st;
+
+	memset(facts, 0, sizeof(*facts));
+	facts->path = path;
+	snprintf(facts->workdir, sizeof(facts->workdir), "%s.workdir", path);
+
+	// The directory is the user's, so it is inspected with the user's ids, exactly as the launcher
+	// inspects the prefix it is about to run (see checkPrefixDir()).
+	useInvokingIds();
+	facts->exists = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+	facts->state = facts->exists ? darlingClassifyPrefix(path) : DARLING_PREFIX_STATE_EMPTY;
+	launcherMarkerRead(path, &facts->marker);
+	facts->workdirExists = stat(facts->workdir, &st) == 0;
+	restoreRootIds();
+
+	// A path that is not there is a place for a prefix, which is what an empty directory is too.
+	facts->kind = launcherPrefixKind(facts->exists ? facts->state : DARLING_PREFIX_STATE_EMPTY,
+		facts->marker.present);
+}
+
+static const char* prefixStateName(enum darling_prefix_state state)
+{
+	switch (state)
+	{
+		case DARLING_PREFIX_STATE_EMPTY:
+			return "empty";
+		case DARLING_PREFIX_STATE_INITIALIZED:
+			return "initialized";
+		case DARLING_PREFIX_STATE_UNINITIALIZED:
+			return "uninitialized";
+		default:
+			return "inspection-error";
+	}
+}
+
+static void prefixJsonString(FILE* out, const char* value)
+{
+	fputc('"', out);
+	for (const char* at = value; *at != '\0'; ++at)
+	{
+		if (*at == '"' || *at == '\\')
+			fputc('\\', out);
+		fputc(*at, out);
+	}
+	fputc('"', out);
+}
+
+static void prefixWriteJson(FILE* out, const struct prefix_facts* facts, const char* action)
+{
+	fprintf(out, "{\n  \"schema\": 1,\n  \"action\": \"%s\",\n  \"path\": ", action);
+	prefixJsonString(out, facts->path);
+	fprintf(out, ",\n  \"kind\": \"%s\",\n  \"state\": \"%s\",\n  \"exists\": %s,\n",
+		launcherPrefixKindName(facts->kind), prefixStateName(facts->state),
+		facts->exists ? "true" : "false");
+	launcherMarkerWriteJson(out, &facts->marker, "  ");
+	fprintf(out, ",\n  \"workdir\": {\"path\": ");
+	prefixJsonString(out, facts->workdir);
+	fprintf(out, ", \"exists\": %s}\n}\n", facts->workdirExists ? "true" : "false");
+}
+
+static void prefixDescribe(const struct prefix_facts* facts)
+{
+	switch (facts->kind)
+	{
+		case LAUNCHER_PREFIX_KIND_DARLING:
+			printf("%s: a Darling prefix (%s)", facts->path, prefixStateName(facts->state));
+			if (facts->marker.present && facts->marker.schema == LAUNCHER_MARKER_SCHEMA && facts->marker.createdBy[0] != '\0')
+				printf(", made by %s", facts->marker.createdBy);
+			else if (facts->marker.present)
+				printf(", with a marker this launcher does not understand");
+			else
+				printf(", made before the marker existed");
+			break;
+		case LAUNCHER_PREFIX_KIND_EMPTY:
+			printf("%s: empty, so a prefix can be created there", facts->path);
+			break;
+		default:
+			printf("%s: not a Darling prefix", facts->path);
+			break;
+	}
+
+	if (facts->workdirExists)
+		printf("; work directory %s", facts->workdir);
+	printf("\n");
+}
+
+// Writes the marker, once, as the user (the prefix is theirs).
+static void prefixAdoptMarker(const char* path)
+{
+	useInvokingIds();
+	if (!launcherMarkerWrite(path, GIT_BRANCH " @ " GIT_COMMIT_HASH, (long) time(NULL)))
+		fprintf(stderr, "Cannot write %s%s: %s\n", path, LAUNCHER_MARKER_NAME, strerror(errno));
+	restoreRootIds();
+}
+
+static int prefixDetect(const char* path, bool json)
+{
+	struct prefix_facts facts;
+
+	prefixGather(path, &facts);
+
+	if (json)
+		prefixWriteJson(stdout, &facts, "detect");
+	else
+		prefixDescribe(&facts);
+
+	return facts.kind == LAUNCHER_PREFIX_KIND_DARLING ? 0 : 1;
+}
+
+static int prefixCreate(const char* path, bool json)
+{
+	struct prefix_facts facts;
+
+	prefixGather(path, &facts);
+	if (facts.kind == LAUNCHER_PREFIX_KIND_NONE)
+	{
+		// The launcher's own refusal for a path that cannot hold a prefix, with its own wording
+		// (a file, or a non-empty directory that is not a prefix).
+		if (!checkPrefixDir())
+			fprintf(stderr, "%s is not a Darling prefix; refusing to create one there.\n", path);
+		return 1;
+	}
+
+	if (!checkPrefixDir())
+	{
+		setupPrefix();
+		g_fixPermissions = true;
+	}
+	checkPrefixOwner();
+	ensureSystemAccounts();
+	ensureSystemDirLinks();
+	ensureZoneinfoLink();
+	ensureGlobalPreferences();
+	ensureSharedTmpModes();
+	prefixAdoptMarker(path);
+
+	prefixGather(path, &facts);
+	if (json)
+		prefixWriteJson(stdout, &facts, "create");
+	else
+		printf("%s: a Darling prefix, ready to use\n", path);
+
+	return 0;
+}
+
+static int prefixUpdate(const char* path, bool json)
+{
+	struct prefix_facts facts;
+
+	prefixGather(path, &facts);
+	if (facts.kind != LAUNCHER_PREFIX_KIND_DARLING)
+	{
+		fprintf(stderr, "%s is not a Darling prefix; there is nothing to update.\n", path);
+		return 1;
+	}
+	if (getInitProcess() != 0)
+	{
+		fprintf(stderr, "A Darling container is running for %s: stop it with 'darling shutdown' first.\n", path);
+		return 1;
+	}
+
+	// Every step is idempotent: this is what a normal start does to an existing prefix, and the
+	// launcher runs them all every time.
+	checkPrefixOwner();
+	ensureSystemAccounts();
+	ensureSystemDirLinks();
+	ensureZoneinfoLink();
+	ensureGlobalPreferences();
+	ensureSharedTmpModes();
+
+	if (!facts.marker.present)
+		prefixAdoptMarker(path);
+
+	prefixGather(path, &facts);
+	if (json)
+		prefixWriteJson(stdout, &facts, "update");
+	else
+		printf("%s: a Darling prefix (%s), up to date\n", path, prefixStateName(facts.state));
+
+	return 0;
+}
+
+static int prefixDelete(const char* path, bool force)
+{
+	struct prefix_facts facts;
+	int error;
+
+	prefixGather(path, &facts);
+	if (!launcherPrefixDeletable(facts.kind, force))
+	{
+		if (facts.kind == LAUNCHER_PREFIX_KIND_DARLING)
+			fprintf(stderr, "%s is a Darling prefix; removing it needs --force.\n", path);
+		else
+			fprintf(stderr, "%s is not a Darling prefix; refusing to remove it.\n", path);
+		return 1;
+	}
+	if (getInitProcess() != 0)
+	{
+		fprintf(stderr, "A Darling container is running for %s: stop it with 'darling shutdown' first.\n", path);
+		return 1;
+	}
+	if (g_mode == LAUNCHER_MODE_NONROOT)
+	{
+		pid_t server = 0;
+		int count = countOrphans(&server);
+
+		if (count < 0)
+			fprintf(stderr, "Cannot inspect running processes: %s\n", strerror(errno));
+		else if (count > 0 || server != 0)
+			fprintf(stderr, "Processes of %s are still running: stop them with 'darling shutdown' first.\n", path);
+		if (count != 0 || server != 0)
+			return 1;
+	}
+
+	// The prefix is the user's own directory: it is removed as the user, and only entries that user
+	// may unlink are (see launcherPrefixRemoveTree()).
+	useInvokingIds();
+	error = launcherPrefixRemoveTree(path, g_originalUid);
+	restoreRootIds();
+	if (error != 0)
+	{
+		fprintf(stderr, "Cannot remove %s: %s\n", path, strerror(error));
+		return 1;
+	}
+
+	// The work directory next to it is what an overlay leaves behind, and the launcher already knows
+	// how to remove that, including the parts only root may touch.
+	return removeWorkdirCommand();
+}
+
+static int prefixCommand(int argc, char** argv)
+{
+	const char* verb = argc > 2 ? argv[2] : NULL;
+	const char* target = NULL;
+	bool json = false;
+	bool force = false;
+
+	if (verb == NULL || strcmp(verb, "-h") == 0 || strcmp(verb, "--help") == 0)
+	{
+		prefixUsage(verb == NULL ? stderr : stdout, argv[0]);
+		return verb == NULL ? EX_USAGE : 0;
+	}
+
+	for (int i = 3; i < argc; ++i)
+	{
+		if (strcmp(argv[i], "--json") == 0)
+		{
+			json = true;
+		}
+		else if (strcmp(argv[i], "--force") == 0)
+		{
+			force = true;
+		}
+		else if (strcmp(argv[i], "--prefix") == 0)
+		{
+			if (i + 1 >= argc)
+			{
+				fprintf(stderr, "darling prefix: --prefix needs a directory\n");
+				return EX_USAGE;
+			}
+			target = argv[++i];
+		}
+		else if (argv[i][0] != '-')
+		{
+			// The directory may also be given on its own, as `darling prefix detect /some/dir`.
+			if (target != NULL)
+			{
+				fprintf(stderr, "darling prefix: the directory is given twice\n");
+				return EX_USAGE;
+			}
+			target = argv[i];
+		}
+		else
+		{
+			fprintf(stderr, "darling prefix: unknown option %s\n", argv[i]);
+			return EX_USAGE;
+		}
+	}
+
+	if (target != NULL)
+	{
+		// The same validation the launcher applies to the prefix it is about to run.
+		enum launcher_prefix_check check = launcherCheckPrefix(target);
+		if (check != LAUNCHER_PREFIX_OK)
+		{
+			fprintf(stderr, "%s: %s\n", launcherPrefixCheckMessage(check), target);
+			return EX_USAGE;
+		}
+		prefix = (char*) target;
+	}
+
+	if (strcmp(verb, "detect") == 0)
+		return prefixDetect(prefix, json);
+	if (strcmp(verb, "create") == 0)
+		return prefixCreate(prefix, json);
+	if (strcmp(verb, "update") == 0)
+		return prefixUpdate(prefix, json);
+	if (strcmp(verb, "delete") == 0)
+		return prefixDelete(prefix, force);
+
+	fprintf(stderr, "darling prefix: unknown command %s\n", verb);
+	prefixUsage(stderr, argv[0]);
+	return EX_USAGE;
 }
 
 // Whether the prefix's group holds nobody but the user (see launcher-prefix.h).

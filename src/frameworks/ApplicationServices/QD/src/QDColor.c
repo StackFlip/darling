@@ -114,6 +114,13 @@ static CTabHandle standardTable(short ctID)
 		case 1: // 1-bit: white and black
 			if ((t = newTable(2))) { setEntry(t, 0, 0xFFFF, 0xFFFF, 0xFFFF); setEntry(t, 1, 0, 0, 0); }
 			break;
+		case 2: // 2-bit: white, two grays and black (the grays as the 4-color table of Mac OS X 10.14.4 has them)
+			if ((t = newTable(4))) {
+				setEntry(t, 0, 0xFFFF, 0xFFFF, 0xFFFF); setEntry(t, 1, 0xACAC, 0xACAC, 0xACAC);
+				setEntry(t, 2, 0x5555, 0x5555, 0x5555); setEntry(t, 3, 0, 0, 0);
+				for (int i = 0; i < 4; i++) (*t)->ctTable[i].value = 0;
+			}
+			break;
 		case 4:
 			if ((t = newTable(16)))
 				for (int i = 0; i < 16; i++) { setEntry(t, i, kColors16[i][0], kColors16[i][1], kColors16[i][2]); (*t)->ctTable[i].value = 0; }
@@ -159,7 +166,7 @@ static CTabHandle tableFromResource(short ctID)
 }
 
 // The table of a resource ID: those of the resources the application and the system have, and the standard ones for the
-// IDs that are the pixel depth (1, 4, 8) or 32 plus it (the grays, 33, 34, 36, 40). Each call gives a new handle; the
+// IDs that are the pixel depth (1, 2, 4, 8) or 32 plus it (the grays, 33, 34, 36, 40). Each call gives a new handle; the
 // caller disposes of it with DisposeCTable.
 CTabHandle GetCTable(short ctID)
 {
@@ -197,11 +204,13 @@ static UInt16 widen5(unsigned v) { v &= 31; return (UInt16) ((v << 11) | (v << 6
 // The entry of the table that is nearest to the color. The distance is the sum of the squares of the differences, the
 // green one weighing most. The documentation says "the best approximation" without a measure, so which of two entries is
 // nearer to a color that is not in the table is not pinned; an entry that is in the table is always found.
-static long nearestEntry(CTabHandle table, const RGBColor *c)
+static long nearestEntry(CTabHandle table, const RGBColor *c, GDHandle skipReservedOf)
 {
 	long best = 0;
 	long long bestDistance = -1;
 	for (long i = 0; i <= (*table)->ctSize; i++) {
+		if (skipReservedOf && _QDDeviceEntryMarked(skipReservedOf, i, kQDEntryReserved))
+			continue;
 		RGBColor e = (*table)->ctTable[i].rgb;
 		long long dr = (long long) e.red - c->red, dg = (long long) e.green - c->green, db = (long long) e.blue - c->blue;
 		long long d = 4 * dr * dr + 7 * dg * dg + 2 * db * db;
@@ -213,8 +222,9 @@ static long nearestEntry(CTabHandle table, const RGBColor *c)
 	return best;
 }
 
-// Fills the inverse table iTabH for the color table cTabH (the table of the current device when that is NULL) with iTabRes
-// bits per component: 3 to 5, and 4, the default, for any other value. The handle is made the size of the table and its seed
+// Fills the inverse table iTabH for the color table cTabH with iTabRes bits per component: 3 to 5, and 4, the default, for
+// any other value. NULL for either handle stands for the current device's (its color table, gdITable), and a resolution of
+// 0 for the current device's gdResPref (QuickDraw Reference, MakeITable). The handle is made the size of the table and its seed
 // is that of the color table. The color of a cell is its component values widened to 16 bits, and the entry is the one that
 // Color2Index would give for it. A color of the table that is the only one in its cell is found by its own cell, but a
 // cell that holds two colors gives one of them: an inverse table is an approximation, and QuickDraw'"'"'s own Color2Index does not
@@ -222,11 +232,17 @@ static long nearestEntry(CTabHandle table, const RGBColor *c)
 // GUESS: the iTabRes range 3 to 5 and the default of 4 are the book'"'"'s; the nearness measure is that of Color2Index.
 void MakeITable(CTabHandle cTabH, ITabHandle iTabH, short res)
 {
+	GDHandle device = GetGDevice();
+
+	if (!iTabH && device && *device)
+		iTabH = (ITabHandle) (*device)->gdITable;
+	if (res == 0 && device && *device)
+		res = (*device)->gdResPref;
 	if (!iTabH) {
 		gQDError = paramErr;
 		return;
 	}
-	CTabHandle table = cTabH ? cTabH : indexedTable(GetGDevice(), NULL);
+	CTabHandle table = cTabH ? cTabH : indexedTable(device, NULL);
 	if (!table || !*table) {
 		gQDError = cDevErr;
 		return;
@@ -234,8 +250,8 @@ void MakeITable(CTabHandle cTabH, ITabHandle iTabH, short res)
 	if (res < 3 || res > 5)
 		res = 4;
 	size_t cells = (size_t) 1 << (3 * res);
-	SetHandleSize((Handle) iTabH, (long) (offsetof(struct ITab, iTTable) + cells));
-	if (!*iTabH) {
+	// the handle may be one of the record heap (that of a device, gdITable) or the program's own
+	if (_RecordSetMMHandleSize((Handle) iTabH, offsetof(struct ITab, iTTable) + cells) != 0 || !*iTabH) {
 		gQDError = cNoMemErr;
 		return;
 	}
@@ -249,7 +265,7 @@ void MakeITable(CTabHandle cTabH, ITabHandle iTabH, short res)
 		c.red = (UInt16) (r * 65535u / mask);
 		c.green = (UInt16) (g * 65535u / mask);
 		c.blue = (UInt16) (b * 65535u / mask);
-		long n = nearestEntry(table, &c);
+		long n = nearestEntry(table, &c, NULL);
 		it->iTTable[i] = (UInt8) ((((*table)->ctFlags & 0x8000) ? n : (*table)->ctTable[n].value) & 0xFF);
 	}
 	gQDError = noErr;
@@ -262,8 +278,18 @@ long Color2Index(const RGBColor *myColor)
 	CTabHandle table = indexedTable(gd, &pm);
 	if (!myColor || !pm)
 		return 0;
+	// The custom search functions of the device come first, in the order of the list, until one gives the position. A function
+	// that gives FALSE may have changed the color, which the next one and then the default search get.
+	RGBColor searched = *myColor;
+	for (Handle h = (*gd)->gdSearchProc; h && *h; h = ((SProcPtr) *h)->nxtSrch) {
+		ColorSearchUPP proc = ((SProcPtr) *h)->srchProc;
+		long position = 0;
+		if (proc && InvokeColorSearchUPP(&searched, &position, proc))
+			return position;
+	}
+	myColor = &searched;
 	if (table)
-		return nearestEntry(table, myColor);
+		return nearestEntry(table, myColor, gd);
 	if (pm->pixelSize == 16)
 		return (long) (((myColor->red >> 11) << 10) | ((myColor->green >> 11) << 5) | (myColor->blue >> 11));
 	return (long) (((unsigned long) (myColor->red >> 8) << 16) | ((unsigned long) (myColor->green >> 8) << 8) | (myColor->blue >> 8));
@@ -292,6 +318,52 @@ void Index2Color(long index, RGBColor *aColor)
 	}
 }
 
+// The color that the device shows for a color: the nearest entry of an indexed device, or the color cut to the bits that a direct
+// device keeps of each component. NULL device or one with no pixel map gives false.
+static bool colorOnDevice(GDHandle gd, const RGBColor *c, RGBColor *shown)
+{
+	PixMapPtr pm = NULL;
+	CTabHandle table = indexedTable(gd, &pm);
+
+	if (!pm)
+		return false;
+	if (table)
+		*shown = (*table)->ctTable[nearestEntry(table, c, gd)].rgb;
+	else if (pm->pixelSize == 16)
+		*shown = (RGBColor) {widen5(c->red >> 11), widen5(c->green >> 11), widen5(c->blue >> 11)};
+	else
+		*shown = (RGBColor) {widen8(c->red >> 8), widen8(c->green >> 8), widen8(c->blue >> 8)};
+	return true;
+}
+
+static bool sameColor(const RGBColor *a, const RGBColor *b)
+{
+	return a->red == b->red && a->green == b->green && a->blue == b->blue;
+}
+
+// Imaging With QuickDraw, "GetGray": the best color on the device between two colors, which is the midpoint of each component
+// as the device can show it (the nearest entry of a table, the components cut to the bits of a direct device). When the device
+// has no color that differs from both of the two (as black and white on a 1-bit device) the function gives FALSE and leaves
+// foreGround alone; otherwise it puts the color in foreGround and gives TRUE. The midpoint is rounded down.
+// GUESS: the distinguishability test compares the midpoint as shown with the two colors as shown; the book does not say how
+// much a color must differ.
+Boolean GetGray(GDHandle device, const RGBColor *backGround, RGBColor *foreGround)
+{
+	RGBColor middle, shown, endA, endB;
+
+	if (!backGround || !foreGround)
+		return false;
+	middle.red = (UInt16) (((unsigned) backGround->red + foreGround->red) / 2);
+	middle.green = (UInt16) (((unsigned) backGround->green + foreGround->green) / 2);
+	middle.blue = (UInt16) (((unsigned) backGround->blue + foreGround->blue) / 2);
+	if (!colorOnDevice(device, &middle, &shown) || !colorOnDevice(device, backGround, &endA) || !colorOnDevice(device, foreGround, &endB))
+		return false;
+	if (sameColor(&shown, &endA) || sameColor(&shown, &endB))
+		return false;
+	*foreGround = shown;
+	return true;
+}
+
 // Sets count + 1 entries (count is one less than their number) of the color table of the current device. With start
 // -1 the value field of each given entry says which entry of the table it is for, and entries whose value is not in the
 // table are left out; otherwise the entries go to the positions start, start + 1 ... and the value fields are not used.
@@ -312,7 +384,7 @@ void SetEntries(short start, short count, ColorSpec *aTable)
 	if (start == -1) {
 		for (int i = 0; i <= count; i++) {
 			short index = aTable[i].value;
-			if (index >= 0 && index <= (*table)->ctSize)
+			if (index >= 0 && index <= (*table)->ctSize && !_QDDeviceEntryMarked(device, index, kQDEntryProtected))
 				(*table)->ctTable[index].rgb = aTable[i].rgb;
 		}
 		QDDeviceTableChanged(device);
@@ -327,7 +399,8 @@ void SetEntries(short start, short count, ColorSpec *aTable)
 		return;
 	}
 	for (int i = 0; i <= count; i++)
-		(*table)->ctTable[start + i].rgb = aTable[i].rgb;
+		if (!_QDDeviceEntryMarked(device, start + i, kQDEntryProtected))
+			(*table)->ctTable[start + i].rgb = aTable[i].rgb;
 	QDDeviceTableChanged(device);
 }
 
@@ -377,6 +450,179 @@ void SaveEntries(CTabHandle srcTable, CTabHandle resultTable, ReqListRec *select
 		}
 		(*resultTable)->ctTable[k] = (*src)->ctTable[index];
 	}
+}
+
+// Restores the entries of srcTable, in its order, to the positions that the request list names in dstTable, or in the table of
+// the current device when that is NULL (the counterpart of SaveEntries). Protected and reserved entries are restored too, and
+// neither the seed of the table nor an inverse table is changed (Inside Macintosh: Advanced Color Imaging, "Color Manager"). A
+// request for a position that the destination does not have, or for more entries than the source holds, is set to colReqErr.
+void RestoreEntries(CTabHandle srcTable, CTabHandle dstTable, ReqListRec *selection)
+{
+	GDHandle device = GetGDevice();
+	CTabHandle deviceTable = indexedTable(device, NULL);
+	CTabHandle dst = dstTable ? dstTable : deviceTable;
+	if (!dstTable && !deviceTable) {
+		gQDError = cDevErr;
+		return;
+	}
+	if (!srcTable || !*srcTable || !selection || !dst || !*dst) {
+		gQDError = paramErr;
+		return;
+	}
+	gQDError = noErr;
+	for (int k = 0; k <= selection->reqLSize; k++) {
+		short index = selection->reqLData[k];
+		if (index < 0 || index > (*dst)->ctSize || k > (*srcTable)->ctSize) {
+			selection->reqLData[k] = colReqErr;
+			gQDError = colReqErr;
+			continue;
+		}
+		(*dst)->ctTable[index] = (*srcTable)->ctTable[k];
+	}
+	if (dst == deviceTable)
+		QDDeviceTableChanged(device);
+	else
+		QDColorTablesChanged();
+}
+
+// ---------------------------------------------------------------- complements, matches and the custom functions
+
+ColorComplementUPP NewColorComplementUPP(ColorComplementProcPtr userRoutine) { return userRoutine; }
+void DisposeColorComplementUPP(ColorComplementUPP userUPP) { (void) userUPP; }
+void InvokeColorComplementUPP(RGBColor *rgb, ColorComplementUPP userUPP) { userUPP(rgb); }
+
+// The complement of the color: that of the first complement function of the current device's list, or, with none, the one's
+// complement of each component (Inside Macintosh: Advanced Color Imaging, "Color Manager", InvertColor).
+// GUESS: only the function at the head of the list is called. A function has no result that would say whether to go on.
+void InvertColor(RGBColor *myColor)
+{
+	if (!myColor)
+		return;
+	GDHandle gd = GetGDevice();
+	Handle h = gd && *gd ? (*gd)->gdCompProc : NULL;
+	if (h && *h && ((CProcPtr) *h)->compProc) {
+		InvokeColorComplementUPP(myColor, ((CProcPtr) *h)->compProc);
+		return;
+	}
+	myColor->red = (UInt16) ~myColor->red;
+	myColor->green = (UInt16) ~myColor->green;
+	myColor->blue = (UInt16) ~myColor->blue;
+}
+
+// Whether the color table of the current device has the color, as far as the resolution of the inverse table tells: the entry
+// that Color2Index finds agrees with the color in the top bits of each component, as many as the inverse table (or gdResPref)
+// has. Reference: Inside Macintosh: Advanced Color Imaging, "Color Manager", RealColor.
+Boolean RealColor(const RGBColor *color)
+{
+	GDHandle gd = GetGDevice();
+	if (!color || !gd || !*gd)
+		return false;
+	short res = 0;
+	ITabHandle itab = (ITabHandle) (*gd)->gdITable;
+	if (itab && *itab && GetHandleSize((Handle) itab) >= (long) offsetof(struct ITab, iTTable))
+		res = (*itab)->iTabRes;
+	if (res < 3 || res > 5)
+		res = (*gd)->gdResPref;
+	if (res < 3 || res > 5)
+		res = 4;
+	RGBColor found;
+	Index2Color(Color2Index(color), &found);
+	int shift = 16 - res;
+	return found.red >> shift == color->red >> shift && found.green >> shift == color->green >> shift
+		&& found.blue >> shift == color->blue >> shift;
+}
+
+// Puts into the value field of each entry of myColors the index of the best match for its color: with no target table the one
+// that Color2Index gives on the current device (custom search functions included), else the position of the nearest entry of
+// targetTbl. Reference: Inside Macintosh: Advanced Color Imaging, "Color Manager", GetSubTable. iTabRes is the resolution of
+// the temporary inverse table that the Mac builds for targetTbl; the table is searched directly here.
+void GetSubTable(CTabHandle myColors, short iTabRes, CTabHandle targetTbl)
+{
+	(void) iTabRes;
+	if (!myColors || !*myColors || (targetTbl && !*targetTbl)) {
+		gQDError = paramErr;
+		return;
+	}
+	if (!targetTbl && !indexedTable(GetGDevice(), NULL)) {
+		gQDError = cDevErr;
+		return;
+	}
+	gQDError = noErr;
+	for (long i = 0; i <= (*myColors)->ctSize; i++) {
+		RGBColor c = (*myColors)->ctTable[i].rgb;
+		long index = targetTbl ? nearestEntry(targetTbl, &c, NULL) : Color2Index(&c);
+		(*myColors)->ctTable[i].value = (short) index;
+	}
+}
+
+// Adds the function at the head of the current device's list, so that the latest one is called first.
+void AddSearch(ColorSearchUPP searchProc)
+{
+	GDHandle gd = GetGDevice();
+	if (!searchProc || !gd || !*gd)
+		return;
+	Handle h = _RecordNewMMHandle(sizeof(SProcRec));
+	if (!h) {
+		gQDError = cNoMemErr;
+		return;
+	}
+	((SProcPtr) *h)->nxtSrch = (*gd)->gdSearchProc;
+	((SProcPtr) *h)->srchProc = searchProc;
+	(*gd)->gdSearchProc = h;
+	QDColorTablesChanged();
+}
+
+void AddComp(ColorComplementUPP compProc)
+{
+	GDHandle gd = GetGDevice();
+	if (!compProc || !gd || !*gd)
+		return;
+	Handle h = _RecordNewMMHandle(sizeof(CProcRec));
+	if (!h) {
+		gQDError = cNoMemErr;
+		return;
+	}
+	((CProcPtr) *h)->nxtComp = (*gd)->gdCompProc;
+	((CProcPtr) *h)->compProc = compProc;
+	(*gd)->gdCompProc = h;
+}
+
+// Takes the first element with the function out of the current device's list and disposes of the element.
+void DelSearch(ColorSearchUPP searchProc)
+{
+	GDHandle gd = GetGDevice();
+	if (!gd || !*gd)
+		return;
+	for (Handle *link = &(*gd)->gdSearchProc; *link && **link; link = &((SProcPtr) **link)->nxtSrch)
+		if (((SProcPtr) **link)->srchProc == searchProc) {
+			Handle gone = *link;
+			*link = ((SProcPtr) *gone)->nxtSrch;
+			_RecordDisposeMMHandle(gone);
+			QDColorTablesChanged();
+			return;
+		}
+}
+
+void DelComp(ColorComplementUPP compProc)
+{
+	GDHandle gd = GetGDevice();
+	if (!gd || !*gd)
+		return;
+	for (Handle *link = &(*gd)->gdCompProc; *link && **link; link = &((CProcPtr) **link)->nxtComp)
+		if (((CProcPtr) **link)->compProc == compProc) {
+			Handle gone = *link;
+			*link = ((CProcPtr) *gone)->nxtComp;
+			_RecordDisposeMMHandle(gone);
+			return;
+		}
+}
+
+// The ID that the program's search and complement functions can know their client by.
+void SetClientID(short id)
+{
+	GDHandle gd = GetGDevice();
+	if (gd && *gd)
+		(*gd)->gdID = id;
 }
 
 // ---------------------------------------------------------------- pixel maps
@@ -439,6 +685,22 @@ void SetPixelsState(PixMapHandle pm, GWorldFlags state)
 	SInt8 *s = pm && *pm ? stateOf(pm) : NULL;
 	if (s)
 		*s = (SInt8) (state & 0xC0);
+}
+
+// AllowPurgePixels and NoPurgePixels set and clear the purge flag of the pixels (Imaging With QuickDraw, "Offscreen Graphics Worlds"); the pixels
+// are never purged here, so the flag only takes part in GetPixelsState
+void AllowPurgePixels(PixMapHandle pm)
+{
+	SInt8 *s = pm && *pm ? stateOf(pm) : NULL;
+	if (s)
+		*s = (SInt8) (*s | 0x40);
+}
+
+void NoPurgePixels(PixMapHandle pm)
+{
+	SInt8 *s = pm && *pm ? stateOf(pm) : NULL;
+	if (s)
+		*s = (SInt8) (*s & ~0x40);
 }
 
 #endif /* !__LP64__ */

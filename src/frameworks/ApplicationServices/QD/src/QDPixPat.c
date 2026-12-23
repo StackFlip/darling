@@ -454,7 +454,15 @@ QDPixPatHandle GetPixPat(short patID)
 {
 	Handle res = GetResource('ppat', patID);
 	if (!res)
+	{
+		// QUIRK: a pixel pattern that is not there gives NULL and leaves ResError at noErr, not resNotFound. Not documented. Evidence:
+		// black-box observation on macOS 10.14.4 (i386) and 26.7.3 (tier 2): after a call that left ResError at resNotFound, GetPixPat of an
+		// ID that no open resource file has gives NULL and ResError returns noErr. A program that checks ResError after every pattern
+		// it loads, as the classic programs that look for an optional pattern do, takes the error for a failure.
+		// Test: test_quirk_get_pix_pat_missing_leaves_no_error in tests/src/qd_pixel_patterns.c
+		LMSetResErr(noErr);
 		return NULL;
+	}
 	long size = GetHandleSize(res);
 	const uint8_t *b = (const uint8_t *) *res;
 	if (size < 28)
@@ -513,6 +521,14 @@ QDPixPatHandle GetPixPat(short patID)
 	m->baseAddr = *data;
 	fill_private(pp);
 	return pp;
+}
+
+// The program changed the pattern's data: the expanded data that QuickDraw keeps for it is no longer valid (Inside Macintosh:
+// Imaging With QuickDraw, "Color QuickDraw", PixPatChanged). The drawing here reads the pattern itself each time.
+void PixPatChanged(QDPixPatHandle ppat)
+{
+	if (ppat && *ppat)
+		(*ppat)->patXValid = -1;
 }
 
 #endif

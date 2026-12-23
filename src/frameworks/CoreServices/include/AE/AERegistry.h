@@ -26,6 +26,27 @@
 enum {
 	// a LongDateTime (CarbonCore/DateTimeUtils.h)
 	typeLongDateTime = 'ldt ',
+	// a script object
+	typeScript = 'scpt',
+};
+
+
+// The Core suite: the class of the standard events, and the event that sets the data of an object
+enum {
+	kAECoreSuite = 'core',
+	kAESetData = 'setd',
+};
+
+// The comparison operators of object specifier tests
+enum {
+	kAEGreaterThan = '>   ',
+	kAEGreaterThanEquals = '>=  ',
+	kAEEquals = '=   ',
+	kAELessThan = '<   ',
+	kAELessThanEquals = '<=  ',
+	kAEBeginsWith = 'bgwt',
+	kAEEndsWith = 'ends',
+	kAEContains = 'cont',
 };
 
 #endif

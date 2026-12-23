@@ -22,6 +22,7 @@
 
 #include <CoreServices/CoreServices.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <QD/QD.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -252,6 +253,37 @@ OSStatus SetThemeCursor(ThemeCursor inCursor);
 #ifndef __LP64__
 // Whether the current theme draws in color in a port of the depth, on a device that is color or not
 Boolean IsThemeInColor(SInt16 inDepth, Boolean inIsColorDevice);
+// Registers the process as an Appearance client; a second call gives appearanceProcessRegisteredErr
+OSStatus RegisterAppearanceClient(void);
+// Undoes RegisterAppearanceClient; a call from a process that is not registered gives appearanceProcessNotRegisteredErr
+OSStatus UnregisterAppearanceClient(void);
+// Sets the current port's background, pen or text color to a brush or text color, in the port's depth on a device
+// that is color or not; appearanceBadBrushIndexErr or appearanceBadTextColorIndexErr for an index not in the set
+OSStatus SetThemeBackground(ThemeBrush inBrush, SInt16 inDepth, Boolean inIsColorDevice);
+
+typedef struct OpaqueThemeDrawingState *ThemeDrawingState;
+OSStatus GetThemeDrawingState(ThemeDrawingState *outState);
+OSStatus SetThemeDrawingState(ThemeDrawingState inState, Boolean inDisposeNow);
+OSStatus DisposeThemeDrawingState(ThemeDrawingState inState);
+OSStatus NormalizeThemeDrawingState(void);
+OSStatus SetThemePen(ThemeBrush inBrush, SInt16 inDepth, Boolean inIsColorDevice);
+OSStatus SetThemeTextColor(ThemeTextColor inColor, SInt16 inDepth, Boolean inIsColorDevice);
+// Gives appearanceThemeHasNoAccents: only the platinum theme has accent colors
+OSStatus GetThemeAccentColors(CTabHandle *outColors);
+// Draw into the current port, in the rectangle
+OSStatus DrawThemePrimaryGroup(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeSecondaryGroup(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeSeparator(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeWindowHeader(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeWindowListViewHeader(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemePlacard(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeModelessDialogFrame(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeEditTextFrame(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeListBoxFrame(const Rect *inRect, ThemeDrawState inState);
+OSStatus DrawThemeGenericWell(const Rect *inRect, ThemeDrawState inState, Boolean inFillCenter);
+// Draw or erase the focus ring
+OSStatus DrawThemeFocusRect(const Rect *inRect, Boolean inHasFocus);
+OSStatus DrawThemeFocusRegion(RgnHandle inRegion, Boolean inHasFocus);
 #endif
 enum {
   kThemeMenuBarNormal           = 0,
@@ -289,6 +321,23 @@ enum {
   kThemeMenuItemAlignRight      = 0x2000
 };
 typedef UInt16                          ThemeMenuItemType;
+#ifndef __LP64__
+typedef void (*MenuTitleDrawingProcPtr)(const Rect *inBounds, SInt16 inDepth, Boolean inIsColorDevice, SInt32 inUserData);
+typedef void (*MenuItemDrawingProcPtr)(const Rect *inBounds, SInt16 inDepth, Boolean inIsColorDevice, SInt32 inUserData);
+typedef MenuTitleDrawingProcPtr MenuTitleDrawingUPP;
+typedef MenuItemDrawingProcPtr MenuItemDrawingUPP;
+// Draw into the current port; the callbacks draw the title or item itself, in the rectangle
+OSStatus GetThemeMenuBarHeight(SInt16 *outHeight);
+OSStatus DrawThemeMenuBarBackground(const Rect *inBounds, ThemeMenuBarState inState, UInt32 inAttributes);
+OSStatus DrawThemeMenuTitle(const Rect *inMenuBarRect, const Rect *inTitleRect, ThemeMenuState inState,
+  UInt32 inAttributes, MenuTitleDrawingUPP inTitleProc, UInt32 inTitleData);
+OSStatus DrawThemeMenuBackground(const Rect *inMenuRect, ThemeMenuType inMenuType);
+OSStatus DrawThemeMenuItem(const Rect *inMenuRect, const Rect *inItemRect, SInt16 inVirtualMenuTop,
+  SInt16 inVirtualMenuBottom, ThemeMenuState inState, ThemeMenuItemType inItemType, MenuItemDrawingUPP inDrawProc,
+  UInt32 inUserData);
+OSStatus DrawThemeMenuSeparator(const Rect *inItemRect);
+OSStatus GetThemeMenuBackgroundRegion(const Rect *inMenuRect, ThemeMenuType inMenuType, RgnHandle outRegion);
+#endif
 enum {
   kThemeBackgroundTabPane       = 1,
   kThemeBackgroundPlacard       = 2,
@@ -657,6 +706,78 @@ struct ThemeButtonDrawInfo {
 };
 typedef struct ThemeButtonDrawInfo      ThemeButtonDrawInfo;
 typedef ThemeButtonDrawInfo *           ThemeButtonDrawInfoPtr;
+#ifndef __LP64__
+typedef void (*ThemeEraseProcPtr)(const Rect *bounds, UInt32 eraseData, SInt16 depth, Boolean isColorDev);
+typedef ThemeEraseProcPtr ThemeEraseUPP;
+typedef void (*ThemeButtonDrawProcPtr)(const Rect *bounds, ThemeButtonKind kind,
+  const ThemeButtonDrawInfo *info, UInt32 userData, SInt16 depth, Boolean isColorDev);
+typedef ThemeButtonDrawProcPtr ThemeButtonDrawUPP;
+
+OSStatus DrawThemeButton(const Rect *inBounds, ThemeButtonKind inKind,
+  const ThemeButtonDrawInfo *inNewInfo, const ThemeButtonDrawInfo *inPrevInfo,
+  ThemeEraseUPP inEraseProc, ThemeButtonDrawUPP inLabelProc, UInt32 inUserData);
+
+struct ThemeWindowMetrics {
+  UInt16              metricSize;
+  SInt16              titleHeight;
+  SInt16              titleWidth;
+  SInt16              popupTabOffset;
+  SInt16              popupTabWidth;
+  UInt16              popupTabPosition;
+};
+typedef struct ThemeWindowMetrics       ThemeWindowMetrics;
+typedef void (*ThemeTabTitleDrawProcPtr)(const Rect *bounds, ThemeTabStyle style, ThemeTabDirection direction,
+  SInt16 depth, Boolean isColorDev, UInt32 userData);
+typedef void (*WindowTitleDrawingProcPtr)(const Rect *bounds, SInt16 depth, Boolean colorDevice, UInt32 userData);
+typedef ThemeTabTitleDrawProcPtr ThemeTabTitleDrawUPP;
+typedef WindowTitleDrawingProcPtr WindowTitleDrawingUPP;
+
+// Theme text
+OSStatus GetThemeFont(ThemeFontID inFontID, ScriptCode inScript, Str255 outFontName, SInt16 *outFontSize, Style *outStyle);
+OSStatus UseThemeFont(ThemeFontID inFontID, ScriptCode inScript);
+OSStatus GetThemeTextDimensions(CFStringRef inString, ThemeFontID inFontID, ThemeDrawState inState,
+  Boolean inWrapToWidth, Point *ioBounds, SInt16 *outBaseline);
+OSStatus DrawThemeTextBox(CFStringRef inString, ThemeFontID inFontID, ThemeDrawState inState, Boolean inWrapToWidth,
+  const Rect *inBoundingBox, SInt16 inJust, CGContextRef inContext);
+OSStatus TruncateThemeText(CFMutableStringRef inString, ThemeFontID inFontID, ThemeDrawState inState,
+  SInt16 inPixelWidthLimit, TruncCode inTruncWhere, Boolean *outTruncated);
+OSStatus GetThemeTextShadowOutset(ThemeFontID inFontID, ThemeDrawState inState, Rect *outOutset);
+
+// Colors and cursors
+OSStatus GetThemeBrushAsColor(ThemeBrush inBrush, SInt16 inDepth, Boolean inColorDev, RGBColor *outColor);
+OSStatus GetThemeTextColor(ThemeTextColor inColor, SInt16 inDepth, Boolean inColorDev, RGBColor *outColor);
+OSStatus SetAnimatedThemeCursor(ThemeCursor inCursor, UInt32 inAnimationStep);
+
+// Tabs and arrows
+OSStatus DrawThemeTab(const Rect *inRect, ThemeTabStyle inStyle, ThemeTabDirection inDirection,
+  ThemeTabTitleDrawUPP labelProc, UInt32 userData);
+OSStatus DrawThemeTabPane(const Rect *inRect, ThemeDrawState inState);
+OSStatus GetThemeTabRegion(const Rect *inRect, ThemeTabStyle inStyle, ThemeTabDirection inDirection, RgnHandle ioRgn);
+OSStatus DrawThemePopupArrow(const Rect *bounds, ThemeArrowOrientation orientation, ThemePopupArrowSize size,
+  ThemeDrawState state, ThemeEraseUPP eraseProc, UInt32 eraseData);
+OSStatus DrawThemeChasingArrows(const Rect *bounds, UInt32 index, ThemeDrawState state, ThemeEraseUPP eraseProc,
+  UInt32 eraseData);
+
+// Tracks and scroll bars
+OSStatus DrawThemeTrack(const ThemeTrackDrawInfo *drawInfo, RgnHandle rgnGhost, ThemeEraseUPP eraseProc, UInt32 eraseData);
+OSStatus DrawThemeTrackTickMarks(const ThemeTrackDrawInfo *drawInfo, ItemCount numTicks, ThemeEraseUPP eraseProc,
+  UInt32 eraseData);
+OSStatus GetThemeTrackBounds(const ThemeTrackDrawInfo *drawInfo, Rect *bounds);
+OSStatus GetThemeTrackThumbRgn(const ThemeTrackDrawInfo *drawInfo, RgnHandle thumbRgn);
+Boolean HitTestThemeTrack(const ThemeTrackDrawInfo *drawInfo, Point mousePoint, AppearancePartCode *partHit);
+OSStatus DrawThemeScrollBarArrows(const Rect *bounds, ThemeTrackEnableState enableState,
+  ThemeTrackPressState pressState, Boolean isHoriz, Rect *trackBounds);
+OSStatus GetThemeScrollBarTrackRect(const Rect *bounds, ThemeTrackEnableState enableState,
+  ThemeTrackPressState pressState, Boolean isHoriz, Rect *trackBounds);
+
+// Windows
+OSStatus DrawThemeWindowFrame(ThemeWindowType flavor, const Rect *contRect, ThemeDrawState state,
+  const ThemeWindowMetrics *metrics, ThemeWindowAttributes attributes, WindowTitleDrawingUPP titleProc, UInt32 titleData);
+OSStatus DrawThemeTitleBarWidget(ThemeWindowType flavor, const Rect *contRect, ThemeDrawState state,
+  const ThemeWindowMetrics *metrics, ThemeWindowAttributes attributes, ThemeTitleBarWidget widget);
+OSStatus DrawThemeStandaloneGrowBox(Point origin, ThemeGrowDirection growDirection, Boolean isSmall, ThemeDrawState state);
+OSStatus DrawThemeStandaloneNoGrowBox(Point origin, ThemeGrowDirection growDirection, Boolean isSmall, ThemeDrawState state);
+#endif
 
 #pragma pack(pop)
 

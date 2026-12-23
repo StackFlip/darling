@@ -11,6 +11,7 @@
 // (parameters and attributes). Sending and handler dispatch are in AEEvents.c.
 
 #include <AE/AE.h>
+#include <CarbonCore/MacRecordHeap.h>
 #ifndef __LP64__
 #include <CarbonCore/Endian.h>
 #include <CarbonCore/Files.h>
@@ -18,13 +19,12 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <float.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-
-#define AE_STORAGE_MAGIC 0x41454453 // 'AEDS'
 
 // How a descriptor's contents are stored. This is tracked separately from the descriptor type,
 // because a record keeps its structure when it is coerced to another type (e.g. 'obj ').
@@ -40,11 +40,14 @@ typedef struct AEItem {
 	AEDesc desc;
 } AEItem;
 
+// What a descriptor holds beyond its data: the elements of a list, the parameters and attributes of a record or an Apple Event.
+// The data of a plain descriptor needs none of it: dataHandle is a Memory Manager handle that holds the data bytes, as it is
+// in Carbon on the Mac, and a program reads it through the handle (GetHandleSize, *dataHandle) as well as through AEGetDescData.
+// The handle of a list, record or Apple Event holds no bytes (it has size 0); this structure belongs to it (see storageOf).
 typedef struct AEStorage {
-	uint32_t magic;
+	struct AEStorage* next;  // the next structure in the same slot of g_structured
+	Handle handle;
 	AEKind kind;
-	Size size;
-	uint8_t* bytes;          // data for plain descriptors
 	AEItem* items;           // elements (lists) or parameters (records, events)
 	long itemCount;
 	long itemCapacity;
@@ -53,12 +56,66 @@ typedef struct AEStorage {
 	long attributeCapacity;
 } AEStorage;
 
+// The structures of the lists, records and Apple Events that exist, found by their handles (a program's handle is not a record of ours)
+enum { kAEStructuredSlots = 256 };
+static AEStorage* g_structured[kAEStructuredSlots];
+static pthread_mutex_t g_structuredLock = PTHREAD_MUTEX_INITIALIZER;
+
+static size_t structuredSlot(const void* handle)
+{
+	return ((uintptr_t) handle >> 4) % kAEStructuredSlots;
+}
+
 static AEStorage* storageOf(const AEDesc* desc)
 {
 	if (desc == NULL || desc->dataHandle == NULL)
 		return NULL;
-	AEStorage* storage = (AEStorage*) desc->dataHandle;
-	return storage->magic == AE_STORAGE_MAGIC ? storage : NULL;
+	AEStorage* found = NULL;
+	pthread_mutex_lock(&g_structuredLock);
+	for (AEStorage* s = g_structured[structuredSlot(desc->dataHandle)]; s != NULL; s = s->next) {
+		if ((AEDataStorage) s->handle == desc->dataHandle) {
+			found = s;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_structuredLock);
+	return found;
+}
+
+static void registerStorage(AEStorage* storage)
+{
+	size_t slot = structuredSlot(storage->handle);
+	pthread_mutex_lock(&g_structuredLock);
+	storage->next = g_structured[slot];
+	g_structured[slot] = storage;
+	pthread_mutex_unlock(&g_structuredLock);
+}
+
+static void unregisterStorage(AEStorage* storage)
+{
+	pthread_mutex_lock(&g_structuredLock);
+	for (AEStorage** link = &g_structured[structuredSlot(storage->handle)]; *link != NULL; link = &(*link)->next) {
+		if (*link == storage) {
+			*link = storage->next;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_structuredLock);
+}
+
+// The bytes of a plain descriptor: those of its handle, which a program may have made itself (the old way of filling an AEDesc)
+// or changed the size of since. False for a null descriptor, for a list, record or Apple Event, and for a handle that is not one.
+static Boolean dataOf(const AEDesc* desc, const uint8_t** bytes, Size* size)
+{
+	if (desc == NULL || desc->dataHandle == NULL || storageOf(desc) != NULL)
+		return false;
+	Handle handle = (Handle) desc->dataHandle;
+	long length = _RecordHandleBlockSize((void**) handle);
+	if (length < 0)
+		return false;
+	*bytes = (const uint8_t*) *handle;
+	*size = length;
+	return true;
 }
 
 static AEKind kindForType(DescType type)
@@ -88,25 +145,32 @@ static Boolean isEvent(const AEStorage* storage)
 
 static OSErr newStorage(DescType type, AEKind kind, const void* dataPtr, Size dataSize, AEDesc* result)
 {
-	AEStorage* storage = calloc(1, sizeof(*storage));
-	if (storage == NULL)
+	// dataHandle is what a program holds on to: a Memory Manager handle made in the heap of the records (MacRecordHeap.h), which an
+	// application with 24-bit addressing can address
+	Handle handle = _RecordNewMMHandle(kind == kAEKindData ? (size_t) dataSize : 0);
+	if (handle == NULL || *handle == NULL) {
+		if (handle != NULL)
+			_RecordDisposeMMHandle(handle);
 		return memFullErr;
-	storage->magic = AE_STORAGE_MAGIC;
-	storage->kind = kind;
-	if (dataSize > 0) {
-		storage->bytes = malloc(dataSize);
-		if (storage->bytes == NULL) {
-			free(storage);
+	}
+	if (kind == kAEKindData) {
+		if (dataSize > 0 && dataPtr)
+			memcpy(*handle, dataPtr, dataSize);
+		else if (dataSize > 0)
+			memset(*handle, 0, dataSize);
+	} else {
+		AEStorage* storage = _RecordNewPtr(sizeof(*storage));
+		if (storage == NULL) {
+			_RecordDisposeMMHandle(handle);
 			return memFullErr;
 		}
-		if (dataPtr)
-			memcpy(storage->bytes, dataPtr, dataSize);
-		else
-			memset(storage->bytes, 0, dataSize);
-		storage->size = dataSize;
+		memset(storage, 0, sizeof(*storage));
+		storage->handle = handle;
+		storage->kind = kind;
+		registerStorage(storage);
 	}
 	result->descriptorType = type;
-	result->dataHandle = (AEDataStorage) storage;
+	result->dataHandle = (AEDataStorage) handle;
 	return noErr;
 }
 
@@ -436,11 +500,168 @@ static OSErr coerceData(DescType fromType, const void* data, Size size, DescType
 	return errAECoercionFail;
 }
 
+// --- Installed coercion handlers ---
+
+typedef struct AECoercionEntry {
+	DescType fromType;
+	DescType toType;
+	AECoercionHandlerUPP handler;
+	SRefCon refcon;
+	Boolean fromTypeIsDesc;
+	Boolean system;
+} AECoercionEntry;
+
+static pthread_mutex_t g_coercionLock = PTHREAD_MUTEX_INITIALIZER;
+static AECoercionEntry* g_coercions;
+static size_t g_coercionCount, g_coercionCapacity;
+
+static AECoercionEntry* findCoercion(DescType fromType, DescType toType, Boolean system)
+{
+	for (size_t i = 0; i < g_coercionCount; i++) {
+		AECoercionEntry* e = &g_coercions[i];
+		if (e->fromType == fromType && e->toType == toType && e->system == system)
+			return e;
+	}
+	return NULL;
+}
+
+OSErr AEInstallCoercionHandler(DescType fromType, DescType toType, AECoercionHandlerUPP handler, SRefCon handlerRefcon,
+	Boolean fromTypeIsDesc, Boolean isSysHandler)
+{
+	if (handler == NULL)
+		return paramErr;
+
+	OSErr err = noErr;
+	pthread_mutex_lock(&g_coercionLock);
+	AECoercionEntry* entry = findCoercion(fromType, toType, isSysHandler);
+	if (entry == NULL) {
+		if (g_coercionCount == g_coercionCapacity) {
+			size_t capacity = g_coercionCapacity ? g_coercionCapacity * 2 : 8;
+			AECoercionEntry* grown = realloc(g_coercions, capacity * sizeof(*grown));
+			if (grown != NULL) {
+				g_coercions = grown;
+				g_coercionCapacity = capacity;
+			} else
+				err = memFullErr;
+		}
+		if (err == noErr)
+			entry = &g_coercions[g_coercionCount++];
+	}
+	if (entry != NULL)
+		*entry = (AECoercionEntry) { fromType, toType, handler, handlerRefcon, fromTypeIsDesc, isSysHandler };
+	pthread_mutex_unlock(&g_coercionLock);
+	return err;
+}
+
+// Only an exact entry is returned, not a wildcard one that would serve the types.
+OSErr AEGetCoercionHandler(DescType fromType, DescType toType, AECoercionHandlerUPP* handler, SRefCon* handlerRefcon,
+	Boolean* fromTypeIsDesc, Boolean isSysHandler)
+{
+	OSErr err = errAEHandlerNotFound;
+	pthread_mutex_lock(&g_coercionLock);
+	AECoercionEntry* entry = findCoercion(fromType, toType, isSysHandler);
+	if (entry != NULL) {
+		if (handler)
+			*handler = entry->handler;
+		if (handlerRefcon)
+			*handlerRefcon = entry->refcon;
+		if (fromTypeIsDesc)
+			*fromTypeIsDesc = entry->fromTypeIsDesc;
+		err = noErr;
+	}
+	pthread_mutex_unlock(&g_coercionLock);
+	return err;
+}
+
+OSErr AERemoveCoercionHandler(DescType fromType, DescType toType, AECoercionHandlerUPP handler, Boolean isSysHandler)
+{
+	OSErr err = errAEHandlerNotFound;
+	pthread_mutex_lock(&g_coercionLock);
+	AECoercionEntry* entry = findCoercion(fromType, toType, isSysHandler);
+	if (entry != NULL && (handler == NULL || entry->handler == handler)) {
+		*entry = g_coercions[--g_coercionCount];
+		err = noErr;
+	}
+	pthread_mutex_unlock(&g_coercionLock);
+	return err;
+}
+
+// Offers the coercion to the installed handlers: the application table before the system table, and in each the exact
+// entry before the wildcard ones. A handler that answers errAECoercionFail passes the coercion on. Returns false
+// when no handler took it.
+static Boolean coerceWithHandlers(const AEDesc* desc, DescType toType, AEDesc* result, OSErr* err)
+{
+	const DescType fromType = desc->descriptorType;
+
+	for (int system = 0; system < 2; system++) {
+		for (int order = 0; order < 4; order++) {
+			AECoercionEntry entry;
+			pthread_mutex_lock(&g_coercionLock);
+			AECoercionEntry* found = findCoercion((order & 2) ? typeWildCard : fromType,
+				(order & 1) ? typeWildCard : toType, system);
+			Boolean have = found != NULL;
+			if (have)
+				entry = *found;
+			pthread_mutex_unlock(&g_coercionLock);
+			if (!have)
+				continue;
+
+			if (entry.fromTypeIsDesc) {
+				*err = entry.handler(desc, toType, entry.refcon, result);
+			} else {
+				const uint8_t* bytes = NULL;
+				Size size = 0;
+				// a list or record has no bytes to point at
+				if (desc->dataHandle != NULL && !dataOf(desc, &bytes, &size))
+					continue;
+				*err = ((AECoercePtrUPP) entry.handler)(fromType, bytes, size, toType, entry.refcon, result);
+			}
+			if (*err != errAECoercionFail)
+				return true;
+			AEDisposeDesc(result);
+		}
+	}
+	return false;
+}
+
+AECoerceDescUPP NewAECoerceDescUPP(AECoerceDescProcPtr userRoutine)
+{
+	return userRoutine;
+}
+
+void DisposeAECoerceDescUPP(AECoerceDescUPP userUPP)
+{
+}
+
+OSErr InvokeAECoerceDescUPP(const AEDesc* fromDesc, DescType toType, SRefCon handlerRefcon, AEDesc* toDesc, AECoerceDescUPP userUPP)
+{
+	return userUPP(fromDesc, toType, handlerRefcon, toDesc);
+}
+
+AECoercePtrUPP NewAECoercePtrUPP(AECoercePtrProcPtr userRoutine)
+{
+	return userRoutine;
+}
+
+void DisposeAECoercePtrUPP(AECoercePtrUPP userUPP)
+{
+}
+
+OSErr InvokeAECoercePtrUPP(DescType typeCode, const void* dataPtr, Size dataSize, DescType toType, SRefCon handlerRefcon,
+	AEDesc* result, AECoercePtrUPP userUPP)
+{
+	return userUPP(typeCode, dataPtr, dataSize, toType, handlerRefcon, result);
+}
+
 static OSErr coerceDesc(const AEDesc* desc, DescType desiredType, AEDesc* result)
 {
 	AEInitializeDesc(result);
 	if (desiredType == typeWildCard || desiredType == desc->descriptorType)
 		return AEDuplicateDesc(desc, result);
+
+	OSErr handlerErr;
+	if (coerceWithHandlers(desc, desiredType, result, &handlerErr))
+		return handlerErr;
 
 	AEStorage* storage = storageOf(desc);
 	if (storage != NULL && storage->kind == kAEKindRecord) {
@@ -463,9 +684,11 @@ static OSErr coerceDesc(const AEDesc* desc, DescType desiredType, AEDesc* result
 			return errAECoercionFail;
 		return coerceDesc(&storage->items[0].desc, desiredType, result);
 	}
-	if (storage == NULL || storage->kind != kAEKindData)
+	const uint8_t* bytes;
+	Size size;
+	if (!dataOf(desc, &bytes, &size))
 		return errAECoercionFail;
-	return coerceData(desc->descriptorType, storage->bytes, storage->size, desiredType, result);
+	return coerceData(desc->descriptorType, bytes, size, desiredType, result);
 }
 
 // Shared tail of the Get*Ptr functions: coerce, then copy at most maximumSize bytes.
@@ -510,13 +733,18 @@ OSErr AEDisposeDesc(AEDesc* desc)
 {
 	if (desc == NULL)
 		return paramErr;
-	AEStorage* storage = storageOf(desc);
-	if (storage) {
-		free(storage->bytes);
-		freeItems(storage->items, storage->itemCount);
-		freeItems(storage->attributes, storage->attributeCount);
-		storage->magic = 0;
-		free(storage);
+	if (desc->dataHandle != NULL) {
+		AEStorage* storage = storageOf(desc);
+		Handle handle = (Handle) desc->dataHandle;
+		if (storage) {
+			unregisterStorage(storage);
+			freeItems(storage->items, storage->itemCount);
+			freeItems(storage->attributes, storage->attributeCount);
+			_RecordDisposePtr(storage);
+			_RecordDisposeMMHandle(handle);
+		} else if (_RecordHandleBlockSize((void**) handle) >= 0) {
+			_RecordDisposeMMHandle(handle);
+		}
 	}
 	AEInitializeDesc(desc);
 	return noErr;
@@ -530,12 +758,20 @@ OSErr AEDuplicateDesc(const AEDesc* desc, AEDesc* result)
 	AEDesc copy;
 	AEInitializeDesc(&copy);
 	if (source == NULL) {
-		copy.descriptorType = desc->descriptorType;
+		const uint8_t* bytes;
+		Size size;
+		if (dataOf(desc, &bytes, &size)) {
+			OSErr err = newStorage(desc->descriptorType, kAEKindData, bytes, size, &copy);
+			if (err != noErr)
+				return err;
+		} else {
+			copy.descriptorType = desc->descriptorType;
+		}
 		*result = copy;
 		return noErr;
 	}
 
-	OSErr err = newStorage(desc->descriptorType, source->kind, source->bytes, source->size, &copy);
+	OSErr err = newStorage(desc->descriptorType, source->kind, NULL, 0, &copy);
 	if (err != noErr)
 		return err;
 	AEStorage* target = storageOf(&copy);
@@ -553,20 +789,23 @@ OSErr AEDuplicateDesc(const AEDesc* desc, AEDesc* result)
 
 Size AEGetDescDataSize(const AEDesc* desc)
 {
-	AEStorage* storage = storageOf(desc);
-	return (storage && !isList(storage)) ? storage->size : 0;
+	const uint8_t* bytes;
+	Size size;
+	return dataOf(desc, &bytes, &size) ? size : 0;
 }
 
 OSErr AEGetDescData(const AEDesc* desc, void* dataPtr, Size maximumSize)
 {
 	if (desc == NULL || dataPtr == NULL || maximumSize < 0)
 		return paramErr;
-	AEStorage* storage = storageOf(desc);
-	if (storage == NULL)
+	const uint8_t* bytes;
+	Size size;
+	if (!dataOf(desc, &bytes, &size)) {
+		if (isList(storageOf(desc)))
+			return errAEWrongDataType;
 		return desc->descriptorType == typeNull ? noErr : errAENotAEDesc;
-	if (isList(storage))
-		return errAEWrongDataType;
-	memcpy(dataPtr, storage->bytes, storage->size < maximumSize ? storage->size : maximumSize);
+	}
+	memcpy(dataPtr, bytes, size < maximumSize ? size : maximumSize);
 	return noErr;
 }
 
@@ -756,6 +995,171 @@ static OSErr putKeyed(AEItem** items, long* count, long* capacity, AEKeyword key
 	AEDisposeDesc(&existing->desc);
 	existing->desc = copy;
 	return noErr;
+}
+
+// --- Arrays ---
+
+// The items of a data array start on even offsets, those of a packed array follow each other.
+static Size arrayStride(AEArrayType arrayType, Size itemSize)
+{
+	return arrayType == kAEDataArray ? (itemSize + 1) & ~(Size) 1 : itemSize;
+}
+
+OSErr AEPutArray(AEDescList* list, AEArrayType arrayType, const AEArrayData* arrayPtr, DescType itemType,
+	Size itemSize, long itemCount)
+{
+	if (list == NULL || itemCount < 0 || (arrayPtr == NULL && itemCount > 0))
+		return paramErr;
+	AEStorage* storage = storageOf(list);
+	if (!isList(storage) || (arrayType == kAEKeyDescArray && !isRecordLike(storage)))
+		return errAEWrongDataType;
+	if (arrayType != kAEDataArray && arrayType != kAEPackedArray && arrayType != kAEDescArray &&
+		arrayType != kAEKeyDescArray && arrayType != kAEHandleArray)
+		return paramErr;
+	if ((arrayType == kAEDataArray || arrayType == kAEPackedArray) && itemSize < 0)
+		return paramErr;
+
+	// The new items replace the old ones once all of them exist
+	AEItem* items = NULL;
+	long count = 0, capacity = 0;
+	OSErr err = noErr;
+	for (long i = 0; i < itemCount && err == noErr; i++) {
+		if (arrayType == kAEDescArray) {
+			err = appendItem(&items, &count, &capacity, 0, &arrayPtr->AEDescArray[i]);
+		} else if (arrayType == kAEKeyDescArray) {
+			const AEKeyDesc* keyed = &arrayPtr->AEKeyDescArray[i];
+			err = putKeyed(&items, &count, &capacity, keyed->descKey, &keyed->descContent);
+		} else {
+			const void* data;
+			Size size = itemSize;
+			if (arrayType == kAEHandleArray) {
+				Handle handle = arrayPtr->AEHandleArray[i];
+				long length = handle != NULL ? _RecordHandleBlockSize((void**) handle) : -1;
+				if (length < 0) {
+					err = paramErr;
+					break;
+				}
+				data = *handle;
+				size = length;
+			} else
+				data = arrayPtr->AEPackedArray + i * arrayStride(arrayType, itemSize);
+
+			AEDesc desc;
+			err = AECreateDesc(itemType, data, size, &desc);
+			if (err == noErr) {
+				err = appendItem(&items, &count, &capacity, 0, &desc);
+				AEDisposeDesc(&desc);
+			}
+		}
+	}
+	if (err != noErr) {
+		freeItems(items, count);
+		return err;
+	}
+	freeItems(storage->items, storage->itemCount);
+	storage->items = items;
+	storage->itemCount = count;
+	storage->itemCapacity = capacity;
+	return noErr;
+}
+
+// Only whole items that fit in maximumSize are returned. Descriptors and handles are copies that the caller disposes.
+OSErr AEGetArray(const AEDescList* list, AEArrayType arrayType, AEArrayDataPointer arrayPtr, Size maximumSize,
+	DescType* itemType, Size* itemSize, long* itemCount)
+{
+	if (list == NULL || maximumSize < 0 || (arrayPtr == NULL && maximumSize > 0))
+		return paramErr;
+	AEStorage* storage = storageOf(list);
+	if (!isList(storage) || (arrayType == kAEKeyDescArray && !isRecordLike(storage)))
+		return errAEWrongDataType;
+
+	const long available = storage->itemCount;
+	long count = 0;
+	OSErr err = noErr;
+	DescType type = typeNull;
+	Size size = 0;
+
+	switch (arrayType) {
+		case kAEDataArray:
+		case kAEPackedArray: {
+			if (available == 0)
+				break;
+			// All items take the type and size of the first one
+			type = storage->items[0].desc.descriptorType;
+			size = AEGetDescDataSize(&storage->items[0].desc);
+			const Size stride = arrayStride(arrayType, size);
+			for (; count < available && count * stride + size <= maximumSize; count++) {
+				Size actual = 0;
+				err = copyCoercedData(&storage->items[count].desc, type, NULL, arrayPtr->AEPackedArray + count * stride,
+					size, &actual);
+				if (err == noErr && actual != size)
+					err = errAEWrongDataType;
+				if (err != noErr)
+					break;
+			}
+			if (itemSize)
+				*itemSize = size;
+			if (itemType)
+				*itemType = type;
+			break;
+		}
+		case kAEHandleArray:
+			if (available > 0)
+				type = storage->items[0].desc.descriptorType;
+			for (; count < available && (count + 1) * (Size) sizeof(Handle) <= maximumSize; count++) {
+				const AEDesc* item = &storage->items[count].desc;
+				const uint8_t* bytes;
+				Size length;
+				if (!dataOf(item, &bytes, &length)) {
+					err = errAEWrongDataType;
+					break;
+				}
+				Handle handle = _RecordNewMMHandle(length);
+				if (handle == NULL || *handle == NULL) {
+					if (handle != NULL)
+						_RecordDisposeMMHandle(handle);
+					err = memFullErr;
+					break;
+				}
+				memcpy(*handle, bytes, length);
+				arrayPtr->AEHandleArray[count] = handle;
+			}
+			if (err != noErr) {
+				while (count > 0)
+					_RecordDisposeMMHandle(arrayPtr->AEHandleArray[--count]);
+			}
+			if (itemType)
+				*itemType = type;
+			break;
+		case kAEDescArray:
+			for (; count < available && (count + 1) * (Size) sizeof(AEDesc) <= maximumSize; count++) {
+				err = AEDuplicateDesc(&storage->items[count].desc, &arrayPtr->AEDescArray[count]);
+				if (err != noErr)
+					break;
+			}
+			if (err != noErr) {
+				while (count > 0)
+					AEDisposeDesc(&arrayPtr->AEDescArray[--count]);
+			}
+			break;
+		case kAEKeyDescArray:
+			for (; count < available && (count + 1) * (Size) sizeof(AEKeyDesc) <= maximumSize; count++) {
+				arrayPtr->AEKeyDescArray[count].descKey = storage->items[count].key;
+				err = AEDuplicateDesc(&storage->items[count].desc, &arrayPtr->AEKeyDescArray[count].descContent);
+				if (err != noErr)
+					break;
+			}
+			if (err != noErr) {
+				while (count > 0)
+					AEDisposeDesc(&arrayPtr->AEKeyDescArray[--count].descContent);
+			}
+			break;
+		default:
+			return paramErr;
+	}
+	if (itemCount)
+		*itemCount = count;
+	return err;
 }
 
 OSErr AEPutParamDesc(AERecord* record, AEKeyword keyword, const AEDesc* desc)
@@ -1010,17 +1414,18 @@ static OSErr flattenNode(const AEDesc* desc, AEFlatBuffer* buffer, int depth)
 	AEStorage* storage = storageOf(desc);
 	flatPut32(buffer, desc->descriptorType);
 	if (storage == NULL) {
+		const uint8_t* bytes = NULL;
+		Size dataSize = 0;
+		if (!dataOf(desc, &bytes, &dataSize))
+			dataSize = 0;
 		flatPut32(buffer, kAEKindData);
-		uint64_t zero = 0;
-		flatPut(buffer, &zero, sizeof(zero));
+		uint64_t size = (uint64_t) dataSize;
+		flatPut(buffer, &size, sizeof(size));
+		flatPut(buffer, bytes, dataSize);
 		return buffer->failed ? memFullErr : noErr;
 	}
 	flatPut32(buffer, storage->kind);
-	if (storage->kind == kAEKindData) {
-		uint64_t size = (uint64_t) storage->size;
-		flatPut(buffer, &size, sizeof(size));
-		flatPut(buffer, storage->bytes, storage->size);
-	} else {
+	{
 		flatPut32(buffer, (uint32_t) storage->itemCount);
 		flatPut32(buffer, (uint32_t) storage->attributeCount);
 		OSErr err = flattenItems(storage->items, storage->itemCount, buffer, depth);

@@ -144,6 +144,10 @@ void InvokeUserItemUPP(DialogRef theDialog, DialogItemIndex itemNo, UserItemUPP 
 OSStatus GetStandardAlertDefaultParams(AlertStdCFStringAlertParamPtr param, UInt32 version);
 OSStatus CreateStandardAlert(AlertType alertType, CFStringRef error, CFStringRef explanation, const AlertStdCFStringAlertParamRec* param, DialogRef* outAlert);
 OSStatus RunStandardAlert(DialogRef inAlert, ModalFilterUPP filterProc, DialogItemIndex* outItemHit);
+#ifndef __LP64__
+OSStatus CreateStandardSheet(AlertType alertType, CFStringRef error, CFStringRef explanation, const AlertStdCFStringAlertParamRec* param,
+	EventTargetRef notifyTarget, DialogRef* outSheet);
+#endif
 
 #ifndef __LP64__
 // The Dialog Manager (Macintosh Toolbox Essentials, chapter 6): dialogs and alerts made from 'DLOG', 'ALRT' and
@@ -158,7 +162,7 @@ TEHandle GetDialogTextEditHandle(DialogRef dialog);
 OSErr GetStdFilterProc(ModalFilterUPP* theProc);
 Boolean StdFilterProc(DialogRef theDialog, EventRecord* event, DialogItemIndex* itemHit);
 void SetPortDialogPort(DialogRef dialog);
-void SetDialogTracksCursor(DialogRef dialog, Boolean tracks);
+OSStatus SetDialogTracksCursor(DialogRef dialog, Boolean tracks);
 SInt16 GetAlertStage(void);
 void ResetAlertStage(void);
 OSStatus GetDialogItemAsControl(DialogRef inDialog, SInt16 inItemNo, ControlRef* outControl);
@@ -176,6 +180,7 @@ void DialogDelete(DialogRef theDialog);
 
 DialogRef GetNewDialog(SInt16 dialogID, void* dStorage, WindowRef behind);
 void DisposeDialog(DialogRef theDialog);
+void CloseDialog(DialogRef theDialog);
 WindowRef GetDialogWindow(DialogRef dialog);
 CGrafPtr GetDialogPort(DialogRef dialog);
 DialogRef GetDialogFromWindow(WindowRef window);
@@ -203,6 +208,9 @@ DialogItemIndex GetDialogKeyboardFocusItem(DialogRef dialog);
 void SetDialogFont(SInt16 fontNum);
 
 void ParamText(ConstStr255Param param0, ConstStr255Param param1, ConstStr255Param param2, ConstStr255Param param3);
+typedef void (*SoundProcPtr)(SInt16 soundNumber);
+typedef SoundProcPtr SoundUPP;
+void ErrorSound(SoundUPP soundProc);
 DialogItemIndex Alert(SInt16 alertID, ModalFilterUPP modalFilter);
 DialogItemIndex StopAlert(SInt16 alertID, ModalFilterUPP modalFilter);
 DialogItemIndex NoteAlert(SInt16 alertID, ModalFilterUPP modalFilter);

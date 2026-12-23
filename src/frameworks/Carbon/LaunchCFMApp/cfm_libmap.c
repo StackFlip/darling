@@ -11,6 +11,7 @@
 #define LIBSYSTEM "/usr/lib/libSystem.B.dylib"
 #define HITOOLBOX NESTED("Carbon", "HIToolbox")
 #define CARBONSOUND NESTED("Carbon", "CarbonSound")
+#define SPEECHSYNTHESIS NESTED("ApplicationServices", "SpeechSynthesis")
 #define QD NESTED("ApplicationServices", "QD")
 #define HISERVICES NESTED("ApplicationServices", "HIServices")
 #define ATS NESTED("ApplicationServices", "ATS")
@@ -21,7 +22,16 @@
 #define LAUNCHSERVICES NESTED("CoreServices", "LaunchServices")
 #define OSSERVICES NESTED("CoreServices", "OSServices")
 #define COREFOUNDATION FRAMEWORKS "CoreFoundation.framework/Versions/A/CoreFoundation"
+#define PRINTCORE FRAMEWORKS "ApplicationServices.framework/Versions/A/Frameworks/PrintCore.framework/Versions/A/PrintCore"
+#define PRINT NESTED("Carbon", "Print")
 #define QUICKTIME FRAMEWORKS "QuickTime.framework/Versions/A/QuickTime"
+#define QUESA FRAMEWORKS "Quesa.framework/Versions/A/Quesa"
+#define INPUTSPROCKET FRAMEWORKS "InputSprocket.framework/Versions/A/InputSprocket"
+#define DRAWSPROCKET FRAMEWORKS "DrawSprocket.framework/Versions/A/DrawSprocket"
+#define OPENGL FRAMEWORKS "OpenGL.framework/Versions/A/OpenGL"
+#define AGL FRAMEWORKS "AGL.framework/Versions/A/AGL"
+
+#define RAVE FRAMEWORKS "RAVE.framework/Versions/A/RAVE"
 
 #define GROUP(images) { images, sizeof images / sizeof images[0] }
 
@@ -34,14 +44,31 @@ static const char *const math_images[] = { LIBSYSTEM, CARBONCORE };
    application calls most first; dlsym of an image also reaches the images it depends on, so the order is only the order
    in which the handles are tried (GUESS L13). */
 static const char *const toolbox_images[] = { HITOOLBOX, QD, HISERVICES, CARBONCORE, AE, LAUNCHSERVICES,
-	OSSERVICES, CARBONSOUND, COREFOUNDATION, NAVIGATIONSERVICES, COMMONPANELS };
+	OSSERVICES, CARBONSOUND, COREFOUNDATION, NAVIGATIONSERVICES, COMMONPANELS,
+	SPEECHSYNTHESIS };
 static const char *const carboncore_images[] = { CARBONCORE };
 static const char *const hiservices_images[] = { HISERVICES };
 static const char *const ats_images[] = { ATS };
 static const char *const opentransport_images[] = { OSSERVICES };
 static const char *const navigation_images[] = { NAVIGATIONSERVICES };
 /* The ppc slice of QuickTime has the graphics importers; a QuickTime call it does not have is a missing symbol */
+/* The Carbon Printing Manager, which the classic layer's Printing Manager (classic_print.c) calls; no CFM library of a program has this name. Kept apart
+   from the toolbox so that a name missing from it does not load the print frameworks (and the Foundation they need). */
+static const char *const printing_images[] = { PRINTCORE, PRINT };
 static const char *const quicktime_images[] = { QUICKTIME };
+/* QuickDraw 3D RAVE, the 3D rasterization API of the classic Mac OS (PowerPC only), on OpenGL */
+static const char *const rave_images[] = { RAVE };
+/* QuickDraw 3D, which Quesa implements (the QuickDraw 3D API on OpenGL), as a framework of its own */
+static const char *const quickdraw3d_images[] = { QUESA };
+/* InputSprocket, the input abstraction of games of the classic Mac OS (PowerPC only), as a framework of its own */
+static const char *const inputsprocket_images[] = { INPUTSPROCKET };
+/* DrawSprocket, the display and context abstraction of classic games, as a framework of its own. */
+static const char *const drawsprocket_images[] = { DRAWSPROCKET };
+/* Carbon OpenGL CFM programs keep the classic stub-library names, while Mac OS X provides their symbols in the
+   OpenGL framework and AGL (Carbon OpenGL Porting Guide, "Linking with the OpenGL Framework"). */
+static const char *const opengl_images[] = { AGL, OPENGL };
+static const char *const opengl_memory_images[] = { AGL };
+static const char *const opengl_utility_images[] = { OPENGL };
 
 static const struct cfm_library_group libc = GROUP(libc_images);
 static const struct cfm_library_group math = GROUP(math_images);
@@ -51,19 +78,40 @@ static const struct cfm_library_group hiservices = GROUP(hiservices_images);
 static const struct cfm_library_group ats = GROUP(ats_images);
 static const struct cfm_library_group opentransport = GROUP(opentransport_images);
 static const struct cfm_library_group navigation = GROUP(navigation_images);
+static const struct cfm_library_group printing = GROUP(printing_images);
 static const struct cfm_library_group quicktime = GROUP(quicktime_images);
+static const struct cfm_library_group rave = GROUP(rave_images);
+static const struct cfm_library_group quickdraw3d = GROUP(quickdraw3d_images);
+static const struct cfm_library_group inputsprocket = GROUP(inputsprocket_images);
+static const struct cfm_library_group drawsprocket = GROUP(drawsprocket_images);
+static const struct cfm_library_group opengl = GROUP(opengl_images);
+static const struct cfm_library_group opengl_memory = GROUP(opengl_memory_images);
+static const struct cfm_library_group opengl_utility = GROUP(opengl_utility_images);
 
-/* NameRegistryLib, InputSprocketLib, DisplayLib and the Internet Config library have no
-   row: no framework of the tree that has a PowerPC slice provides them, and a name with no row is a missing library. */
+/* The Internet Config library has no row: no framework of the tree that has a PowerPC slice provides it, and a name with no row is a missing
+   library. */
 static const struct { const char *name; const struct cfm_library_group *group; } rows[] = {
 	{ "StdCLib", &libc },
 	{ "MathLib", &math },
 	{ "CarbonLib", &toolbox },
 	{ "InterfaceLib", &toolbox },
 	{ "AppearanceLib", &toolbox },
+	/* the Display Manager: its calls are in QD, over the devices of the screens */
+	{ "DisplayLib", &toolbox },
+	/* NetSprocket's PowerPC library: the Network Game Sprocket is not here, its calls are the bridge routines of cfm_classic_absent.c */
+	{ "NetSprocketLib", &carboncore },
+	/* DriverServicesLib: CarbonCore has its time and atomic calls, cfm_classic_absent.c the rest */
+	{ "DriverServicesLib", &carboncore },
+	/* The Name Registry and the PCI Expansion Manager: no devices, the bridge routines of cfm_classic_absent.c */
+	{ "NameRegistryLib", &carboncore },
+	{ "PCILib", &carboncore },
 	{ "ControlsLib", &toolbox },
 	{ "WindowsLib", &toolbox },
 	{ "DragLib", &toolbox },
+	/* The Sound Manager calls that a program imports from SoundLib (the Sound Manager is in the toolbox group: CarbonSound) */
+	{ "SoundLib", &toolbox },
+	/* The Speech Manager, whose New<X>UPP functions the bridge serves for the toolbox group only */
+	{ "SpeechLib", &toolbox },
 	{ "ContextualMenu", &toolbox },
 	{ "UnicodeConverter", &carboncore },
 	{ "TextCommon", &carboncore },
@@ -82,9 +130,25 @@ static const struct { const char *name; const struct cfm_library_group *group; }
 	/* The Open Transport calls of a Carbon program, imported from CarbonLib under this name of their own (GUESS L6) */
 	{ "Apple;Carbon;Networking", &opentransport },
 	{ "NavigationLib", &navigation },
+	{ "Darling;Printing", &printing },
 	/* QuickTime, and the QuickTime calls of a Carbon program, which it imports from CarbonLib under a name of their own */
 	{ "QuickTimeLib", &quicktime },
 	{ "Apple;Carbon;Multimedia", &quicktime },
+	/* The library that a program of QuickDraw 3D 1.x imports the QA* functions of RAVE from: "QuickDraw" (0xAA, the
+	   MacRoman trademark sign) " 3D Accelerator" (GUESS L14: the name is a tier-4 reading of an independent
+	   implementation of the API, systemless; no Apple document names the library that is linked) */
+	{ "QuickDraw\xaa 3D Accelerator", &rave },
+	/* QuickDraw 3D, whose library is named with the trademark sign of Mac Roman (0xAA, written in octal so that the next
+	   character is not read as part of the escape), and Quesa under its own name (GUESS L6). The Viewer library of
+	   QuickDraw 3D has no row: Quesa has no counterpart of it. */
+	{ "QuickDraw\252 3D", &quickdraw3d },
+	{ "Quesa", &quickdraw3d },
+	/* InputSprocket: the name programs import it by (the import tables of PowerPC games name "InputSprocketLib") */
+	{ "InputSprocketLib", &inputsprocket },
+	{ "DrawSprocketLib", &drawsprocket },
+	{ "OpenGLLibrary", &opengl },
+	{ "OpenGLMemory", &opengl_memory },
+	{ "OpenGLUtility", &opengl_utility },
 };
 
 const struct cfm_library_group *cfm_library_group(const char *name)

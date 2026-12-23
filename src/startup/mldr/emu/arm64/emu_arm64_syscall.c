@@ -98,6 +98,7 @@ static const struct forwarded_syscall forwarded[] = {
 	{36, SYS_symlinkat, {STR, V, STR}},
 	{37, SYS_linkat, {V, STR, V, STR, V}},
 	{38, SYS_renameat, {V, STR, V, STR}},
+	{39, SYS_umount2, {STR, V}},
 	{43, SYS_statfs, {STR, OUT(SIZE_STATFS)}},
 	{44, SYS_fstatfs, {V, OUT(SIZE_STATFS)}},
 	{45, SYS_truncate, {STR, V}},
