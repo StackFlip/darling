@@ -28,6 +28,13 @@ constexpr size_t user_address_bits = 47;
 constexpr size_t shared_code_size = size_t{1} << 30;
 constexpr auto interrupt_halt = Dynarmic::HaltReason::UserDefined2;
 
+// AArch64 kernels ignore the top byte of the data addresses of user space (TCR_EL1.TBI0), so programs
+// keep tags there. Direct accesses to a tagged address fault on the host and end up in the callbacks.
+constexpr uint64_t untagged(uint64_t address)
+{
+	return address & ~(uint64_t{0xff} << 56);
+}
+
 // The part of a CPU its callbacks use.
 struct CpuState {
 	explicit CpuState(const darling_emu_arm64_memory& callbacks) : memory(callbacks) {}
@@ -91,6 +98,7 @@ public:
 		uint64_t address, size_t size, void* expected, const void* desired) override
 	{
 		using Result = A64::AtomicCompareExchangeResult;
+		address = untagged(address);
 		if (current->event)
 			return Result::Abort;
 		switch (current->memory.compare_exchange(current->memory.context, address, expected, desired, size)) {
@@ -133,7 +141,7 @@ public:
 	void InstructionCacheOperationRaised(A64::InstructionCacheOperation op, uint64_t address) override
 	{
 		if (op == A64::InstructionCacheOperation::InvalidateByVAToPoU)
-			current->jit->InvalidateCacheRange(address & ~(instruction_cache_line - 1), instruction_cache_line);
+			current->jit->InvalidateCacheRange(untagged(address) & ~(instruction_cache_line - 1), instruction_cache_line);
 		else
 			current->jit->ClearCache();
 	}
@@ -161,6 +169,7 @@ private:
 	T read(uint64_t address)
 	{
 		T data{};
+		address = untagged(address);
 		if (!current->event && !current->memory.read(current->memory.context, address, &data, sizeof(T), false))
 			stop(DARLING_EMU_ARM64_READ_FAULT, address, 0, Dynarmic::HaltReason::MemoryAbort);
 		return data;
@@ -169,6 +178,7 @@ private:
 	template<typename T>
 	void write(uint64_t address, const T& data)
 	{
+		address = untagged(address);
 		if (!current->event && !current->memory.write(current->memory.context, address, &data, sizeof(T)))
 			stop(DARLING_EMU_ARM64_WRITE_FAULT, address, 0, Dynarmic::HaltReason::MemoryAbort);
 	}

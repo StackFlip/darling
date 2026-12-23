@@ -211,6 +211,12 @@ static const uint32_t direct_code[D_END] = {
 	0xd4000001, // svc #0
 };
 
+static bool direct_data(const struct direct* direct, uint64_t address, size_t size)
+{
+	const uint64_t start = (uintptr_t)direct->data;
+	return address >= start && address - start <= 64 - size;
+}
+
 static bool direct_read(void* context, uint64_t address, void* data, size_t size, bool execute)
 {
 	struct direct* direct = context;
@@ -222,22 +228,33 @@ static bool direct_read(void* context, uint64_t address, void* data, size_t size
 		return true;
 	}
 	atomic_fetch_add(&direct->data_callbacks, 1);
-	return false;
+	if (!direct_data(direct, address, size))
+		return false;
+	memcpy(data, (const void*)(uintptr_t)address, size);
+	return true;
 }
 
 static bool direct_write(void* context, uint64_t address, const void* data, size_t size)
 {
-	(void)address, (void)data, (void)size;
-	atomic_fetch_add(&((struct direct*)context)->data_callbacks, 1);
-	return false;
+	struct direct* direct = context;
+	atomic_fetch_add(&direct->data_callbacks, 1);
+	if (!direct_data(direct, address, size))
+		return false;
+	memcpy((void*)(uintptr_t)address, data, size);
+	return true;
 }
 
 static enum darling_emu_arm64_exchange direct_exchange(void* context, uint64_t address,
 	void* expected, const void* replacement, size_t size)
 {
-	(void)address, (void)expected, (void)replacement, (void)size;
-	atomic_fetch_add(&((struct direct*)context)->data_callbacks, 1);
-	return DARLING_EMU_ARM64_EXCHANGE_FAULT;
+	struct direct* direct = context;
+	atomic_fetch_add(&direct->data_callbacks, 1);
+	if (size != sizeof(uint64_t) || !direct_data(direct, address, size))
+		return DARLING_EMU_ARM64_EXCHANGE_FAULT;
+	uint64_t desired;
+	memcpy(&desired, replacement, sizeof(desired));
+	return __atomic_compare_exchange_n((uint64_t*)(uintptr_t)address, (uint64_t*)expected, desired, false,
+		__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? DARLING_EMU_ARM64_EXCHANGED : DARLING_EMU_ARM64_MISMATCH;
 }
 
 struct direct_run {
@@ -276,6 +293,35 @@ static void check_direct_counter(struct direct* direct, struct darling_emu_arm64
 	CHECK(*direct->data == 2 * ROUNDS);
 }
 
+/*
+ * AArch64 kernels let user space keep a tag in the top byte of a data address: XNU sets
+ * TCR_TBI0_TOPBYTE_IGNORED (osfmk/arm64/proc_reg.h), and Linux documents the same in
+ * Documentation/arch/arm64/tagged-pointers.rst. Every access must reach the untagged address, also
+ * after the emulator changed the translation of code that often uses such addresses.
+ */
+#define TAG_MASK UINT64_C(0xff00000000000000)
+
+static void check_direct_tags(struct direct* direct, struct darling_emu_arm64* cpu)
+{
+	const uint64_t data = (uintptr_t)direct->data;
+	for (uint64_t i = 1; i <= 200; ++i) {
+		const uint64_t tagged = data | (i % 2 ? UINT64_C(0xc0) : UINT64_C(0x01)) << 56;
+		struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_STORE), .x = {i, 0, tagged}};
+		CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC);
+		CHECK(direct->data[0] == i && state.x[2] == tagged);
+		direct->data[1] = ~i;
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_LOAD), .x = {[2] = tagged}};
+		CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == i);
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_LOAD_PAIR), .x = {[2] = tagged}};
+		CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC);
+		CHECK(state.x[0] == i + 1 && state.x[3] == ~i);
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_EXCLUSIVE_ADD), .x = {[2] = tagged, [3] = 3}};
+		CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC && direct->data[0] == i + 3);
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_ATOMIC_ADD), .x = {[2] = tagged, [3] = 3}};
+		CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC && direct->data[0] == i + 6);
+	}
+}
+
 static void check_direct_faults(struct direct* direct, struct darling_emu_arm64* cpu)
 {
 	const uint64_t closed = (uintptr_t)direct->closed;
@@ -285,11 +331,13 @@ static void check_direct_faults(struct direct* direct, struct darling_emu_arm64*
 	for (size_t i = 0; i < sizeof(addresses) / sizeof(*addresses); ++i) {
 		struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_LOAD), .x = {5, 6, addresses[i]}};
 		struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
-		CHECK(stop.reason == DARLING_EMU_ARM64_READ_FAULT && stop.address == addresses[i]);
+		// The kernel reports the address without the ignored top byte.
+		const uint64_t reported = addresses[i] & ~TAG_MASK;
+		CHECK(stop.reason == DARLING_EMU_ARM64_READ_FAULT && stop.address == reported);
 		CHECK(state.pc == direct_pc(direct, D_LOAD) && state.x[2] == addresses[i]);
 		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_STORE), .x = {5, 6, addresses[i]}};
 		stop = darling_emu_arm64_run(cpu, &state);
-		CHECK(stop.reason == DARLING_EMU_ARM64_WRITE_FAULT && stop.address == addresses[i]);
+		CHECK(stop.reason == DARLING_EMU_ARM64_WRITE_FAULT && stop.address == reported);
 		CHECK(state.pc == direct_pc(direct, D_STORE) && state.x[0] == 5);
 	}
 	// A pair load whose first half faults does not run the next instruction.
@@ -381,6 +429,7 @@ static void test_direct(void)
 	check_direct_counter(&direct, cpus, D_ATOMIC_ADD);
 	CHECK(atomic_load(&direct.data_callbacks) == 0);
 	check_direct_faults(&direct, cpus[0]);
+	check_direct_tags(&direct, cpus[0]);
 	check_direct_interrupt(&direct, cpus[1]);
 
 	// Both CPUs share the translation, so one invalidation covers both.
