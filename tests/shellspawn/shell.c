@@ -2,8 +2,9 @@
 //
 // Host test of how spawnShell() picks the shell for the user (shellspawn-shell.h):
 // the account's shell when it is an absolute path to an executable regular
-// file, /bin/zsh otherwise (no entry, empty or relative field, missing file,
-// directory, file without the execute permission); and the login argv[0].
+// file, the default shell otherwise (no entry, empty or relative field, missing
+// file, directory, file without the execute permission), /bin/sh when there is no
+// default shell either; and the login argv[0].
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,14 +17,22 @@ static int failures;
 
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %d: %s\n", __LINE__, #cond); failures++; } } while (0)
 
+// Any program that every host has; the real default shell, zsh, may be missing here.
+#define DEFAULT_SHELL "/bin/ls"
+#define choose(pw_shell) shellspawn_choose_shell_or(pw_shell, DEFAULT_SHELL)
+
 int main(void)
 {
-	CHECK(strcmp(shellspawn_choose_shell("/bin/sh"), "/bin/sh") == 0);
-	CHECK(strcmp(shellspawn_choose_shell(NULL), SHELLSPAWN_DEFAULT_SHELL) == 0);
-	CHECK(strcmp(shellspawn_choose_shell(""), SHELLSPAWN_DEFAULT_SHELL) == 0);
-	CHECK(strcmp(shellspawn_choose_shell("sh"), SHELLSPAWN_DEFAULT_SHELL) == 0);
-	CHECK(strcmp(shellspawn_choose_shell("/nonexistent/shell"), SHELLSPAWN_DEFAULT_SHELL) == 0);
-	CHECK(strcmp(shellspawn_choose_shell("/tmp"), SHELLSPAWN_DEFAULT_SHELL) == 0);
+	CHECK(strcmp(choose("/bin/sh"), "/bin/sh") == 0);
+	CHECK(strcmp(choose(NULL), DEFAULT_SHELL) == 0);
+	CHECK(strcmp(choose(""), DEFAULT_SHELL) == 0);
+	CHECK(strcmp(choose("sh"), DEFAULT_SHELL) == 0);
+	CHECK(strcmp(choose("/nonexistent/shell"), DEFAULT_SHELL) == 0);
+	CHECK(strcmp(choose("/tmp"), DEFAULT_SHELL) == 0);
+
+	CHECK(strcmp(shellspawn_choose_shell_or(NULL, "/nonexistent/zsh"), "/bin/sh") == 0);
+	CHECK(strcmp(shellspawn_choose_shell_or("/nonexistent/shell", "/nonexistent/zsh"), "/bin/sh") == 0);
+	CHECK(strcmp(shellspawn_choose_shell_or("/bin/cat", "/nonexistent/zsh"), "/bin/cat") == 0);
 
 	char file[] = "/tmp/shellspawn-shell-test.XXXXXX";
 	int fd = mkstemp(file);
@@ -32,9 +41,9 @@ int main(void)
 	{
 		close(fd);
 		chmod(file, 0644);
-		CHECK(strcmp(shellspawn_choose_shell(file), SHELLSPAWN_DEFAULT_SHELL) == 0 || geteuid() == 0);
+		CHECK(strcmp(choose(file), DEFAULT_SHELL) == 0 || geteuid() == 0);
 		chmod(file, 0755);
-		CHECK(strcmp(shellspawn_choose_shell(file), file) == 0);
+		CHECK(strcmp(choose(file), file) == 0);
 		unlink(file);
 	}
 
