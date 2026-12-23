@@ -108,6 +108,11 @@ it against the ARM64 libSystem as in the dynamic smoke test. The guest checks
 that Darwin reports the instruction sets the translator implements, and not
 optional ones that it lacks. Expect status 0.
 
+For POSIX semaphores and shared memory, compile and link
+`dynarmic-posix-ipc-guest.c` the same way. It creates, opens, uses and removes
+one of each, and checks the errors for names that exist or do not. Expect
+status 0.
+
 Assemble and link `dynarmic-gettimeofday-guest.S` using the static smoke
 commands. It checks wall-clock time, the optional timezone result pointer,
 and rejection of an unmapped output. Expect status 59.

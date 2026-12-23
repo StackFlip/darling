@@ -90,6 +90,8 @@ struct emu_arm64_thread {
 	uint64_t tpidrro;
 	struct darling_thread_create_callbacks callbacks;
 	struct emu_arm64_signals signals;
+	// The host errno of the last elf_calls function, for get_errno.
+	int elfcall_errno;
 	bool worker;
 };
 
@@ -445,10 +447,55 @@ static long fork_guest(void)
 	return result;
 }
 
-static long dispatch_elfcall(uint32_t index, struct darling_emu_arm64_state* state)
+// POSIX semaphores and shared memory live in the host libc. A semaphore is an address that the guest only hands back.
+// The guest already checked and prefixed the names; their length limit is the host's own file name limit.
+static bool ipc_name(uint64_t address, char name[NAME_MAX + 2])
+{
+	const int error = emu_arm64_vm_read_string(&guest_vm, address, name, NAME_MAX + 2);
+	if (error == 0)
+		return true;
+	errno = -error;
+	return false;
+}
+
+static long posix_ipc_elfcall(uint32_t index, const uint64_t* x)
+{
+	char name[NAME_MAX + 2];
+	switch (index) {
+	case ELFCALL_INDEX(sem_open):
+		return ipc_name(x[0], name) ? (long)(uintptr_t)host_elfcalls->sem_open(name,
+			emu_arm64_swap_open_flags((int)x[1]), (unsigned short)x[2], (unsigned int)x[3]) : 0;
+	case ELFCALL_INDEX(sem_unlink):
+		return ipc_name(x[0], name) ? host_elfcalls->sem_unlink(name) : -1;
+	case ELFCALL_INDEX(shm_open):
+		return ipc_name(x[0], name) ? host_elfcalls->shm_open(name, emu_arm64_swap_open_flags((int)x[1]),
+			(unsigned short)x[2]) : -1;
+	case ELFCALL_INDEX(shm_unlink):
+		return ipc_name(x[0], name) ? host_elfcalls->shm_unlink(name) : -1;
+	case ELFCALL_INDEX(sem_wait):
+		return host_elfcalls->sem_wait((int*)x[0]);
+	case ELFCALL_INDEX(sem_trywait):
+		return host_elfcalls->sem_trywait((int*)x[0]);
+	case ELFCALL_INDEX(sem_post):
+		return host_elfcalls->sem_post((int*)x[0]);
+	default:
+		return host_elfcalls->sem_close((int*)x[0]);
+	}
+}
+
+static long call_elfcall(uint32_t index, struct darling_emu_arm64_state* state)
 {
 	const uint64_t* x = state->x;
 	switch (index) {
+	case ELFCALL_INDEX(sem_open):
+	case ELFCALL_INDEX(sem_wait):
+	case ELFCALL_INDEX(sem_trywait):
+	case ELFCALL_INDEX(sem_post):
+	case ELFCALL_INDEX(sem_close):
+	case ELFCALL_INDEX(sem_unlink):
+	case ELFCALL_INDEX(shm_open):
+	case ELFCALL_INDEX(shm_unlink):
+		return posix_ipc_elfcall(index, x);
 	case ELFCALL_INDEX(darling_thread_create):
 		return create_thread(state);
 	case ELFCALL_INDEX(darling_thread_terminate):
@@ -459,7 +506,7 @@ static long dispatch_elfcall(uint32_t index, struct darling_emu_arm64_state* sta
 		}
 		return host_elfcalls->darling_thread_terminate((void*)x[0], x[1], x[2]);
 	case ELFCALL_INDEX(get_errno):
-		return host_elfcalls->get_errno();
+		return current_thread->elfcall_errno;
 	case ELFCALL_INDEX(dserver_socket_address):
 		return (uintptr_t)&elfcalls->socket_address;
 	case ELFCALL_INDEX(dserver_per_thread_socket):
@@ -503,6 +550,16 @@ static long dispatch_elfcall(uint32_t index, struct darling_emu_arm64_state* sta
 		fprintf(stderr, "mldr: ARM64 elf_calls slot %u is unsupported\n", index);
 		_exit(1);
 	}
+}
+
+static long dispatch_elfcall(uint32_t index, struct darling_emu_arm64_state* state)
+{
+	const long result = call_elfcall(index, state);
+	// The guest asks for errno with a second call. Between the two calls this thread may
+	// deliver a signal or translate code, which can change the host's errno.
+	if (current_thread && index != ELFCALL_INDEX(get_errno))
+		current_thread->elfcall_errno = errno;
+	return result;
 }
 
 static long io_result(long result)
