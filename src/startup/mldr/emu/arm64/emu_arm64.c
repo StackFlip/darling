@@ -1248,6 +1248,8 @@ static long linux_syscall(struct darling_emu_arm64_state* state)
 		return emu_arm64_host_syscall(SYS_openat, (int)x[0], (long)path, emu_arm64_swap_open_flags(x[2]), x[3], 0, 0);
 	}
 	case 57: // close
+		if (emu_arm64_vm_close_userfault(&guest_vm, (int)x[0]))
+			return 0;
 		return io_result(close((int)x[0]));
 	case 59: { // pipe2
 		int fds[2];

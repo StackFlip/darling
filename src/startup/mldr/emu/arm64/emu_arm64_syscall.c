@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/userfaultfd.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <string.h>
@@ -190,6 +191,7 @@ static const struct forwarded_syscall forwarded[] = {
 	{242, SYS_accept4, {V, OUT_LENGTH(2), INOUT(4), V}},
 	{267, SYS_syncfs, {V}},
 	{276, SYS_renameat2, {V, STR, V, STR, V}},
+	{282, SYS_userfaultfd, {V}},
 	{284, SYS_mlock2, {MAPPED(1), V, V}},
 	{285, SYS_copy_file_range, {V, INOUT(8), V, INOUT(8), V, V}},
 	{291, SYS_statx, {V, STR, V, V, OUT(SIZE_STATX)}},
@@ -373,6 +375,39 @@ static long guest_fcntl(struct emu_arm64_vm* vm, const uint64_t* x)
 	return emu_arm64_host_syscall(SYS_fcntl, fd, command, x[2], 0, 0, 0);
 }
 
+// Write protection of guest memory, which the address space has to know of. The other uses of a userfaultfd make the program
+// fill pages in for its threads; those requests are refused, and not announced.
+static long guest_userfault_ioctl(struct emu_arm64_vm* vm, int fd, uint32_t request, uintptr_t address)
+{
+	const uint64_t features = UFFD_FEATURE_PAGEFAULT_FLAG_WP | UFFD_FEATURE_WP_HUGETLBFS_SHMEM | UFFD_FEATURE_WP_UNPOPULATED;
+	union {
+		struct uffdio_api api;
+		struct uffdio_register range;
+		struct uffdio_writeprotect protect;
+	} data;
+	if (request != UFFDIO_API && request != UFFDIO_REGISTER && request != UFFDIO_WRITEPROTECT)
+		return -EINVAL;
+	if (!emu_arm64_vm_read(vm, address, &data, _IOC_SIZE(request), false))
+		return -EFAULT;
+	long result = -EINVAL;
+	if (request == UFFDIO_WRITEPROTECT) {
+		if (data.protect.mode & ~UFFDIO_WRITEPROTECT_MODE_WP)
+			return -EINVAL;
+		return emu_arm64_vm_write_protect(vm, fd, data.protect.range.start, data.protect.range.len, data.protect.mode);
+	} else if (request == UFFDIO_REGISTER) {
+		if (data.range.mode == UFFDIO_REGISTER_MODE_WP)
+			result = emu_arm64_vm_userfault_register(vm, fd, data.range.range.start, data.range.range.len);
+		data.range.ioctls = (uint64_t)1 << _UFFDIO_WRITEPROTECT;
+	} else if (!(data.api.features & ~features)) {
+		result = emu_arm64_host_syscall(SYS_ioctl, fd, request, (long)&data.api, 0, 0, 0);
+		data.api.features &= features;
+		data.api.ioctls = (uint64_t)1 << _UFFDIO_API | (uint64_t)1 << _UFFDIO_REGISTER;
+	}
+	if (!result && !emu_arm64_vm_write(vm, address, &data, _IOC_SIZE(request)))
+		return -EFAULT;
+	return result;
+}
+
 static long guest_ioctl(struct emu_arm64_vm* vm, const uint64_t* x)
 {
 	// Both ABIs use the asm-generic ioctl encoding and structures. Drivers
@@ -380,6 +415,8 @@ static long guest_ioctl(struct emu_arm64_vm* vm, const uint64_t* x)
 	// an encoded size say how much the kernel copies.
 	enum { SMALLEST_ADDRESS = 65536 };
 	const uint32_t request = (uint32_t)x[1];
+	if (_IOC_TYPE(request) == UFFDIO)
+		return guest_userfault_ioctl(vm, (int)x[0], request, x[2]);
 	size_t size = 1;
 	int prot = PROT_READ;
 	if (_IOC_DIR(request) != _IOC_NONE) {

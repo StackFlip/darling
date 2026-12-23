@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/userfaultfd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,6 +168,45 @@ static void test_process(void)
 	CHECK(CALL(270, getpid(), A(iov), 1, A(iov + 1), 1, 0) == -EFAULT);
 }
 
+// Write protection of guest memory. The other uses of userfaultfd fill pages in for the program, and are not here.
+static void test_userfaultfd(void)
+{
+	const int fd = (int)CALL(282, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+	if (fd == -EPERM) {
+		puts("no userfaultfd here (a container's seccomp filter can refuse it): its test is skipped");
+		return;
+	}
+	CHECK(fd >= 0);
+	struct uffdio_api* const api = (struct uffdio_api*)(guest + 8192);
+	*api = (struct uffdio_api){.api = UFFD_API, .features = UFFD_FEATURE_WP_UNPOPULATED};
+	CHECK(CALL(29, fd, UFFDIO_API, A(api)) == 0 && (api->features & UFFD_FEATURE_WP_UNPOPULATED));
+
+	const long page = emu_arm64_vm_map(&vm, 0, EMU_ARM64_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	struct uffdio_register* const range = (struct uffdio_register*)(guest + 8192);
+	*range = (struct uffdio_register){.range = {page, EMU_ARM64_PAGE_SIZE}, .mode = UFFDIO_REGISTER_MODE_MISSING};
+	CHECK(CALL(29, fd, UFFDIO_REGISTER, A(range)) == -EINVAL);
+	range->mode = UFFDIO_REGISTER_MODE_WP;
+	CHECK(CALL(29, fd, UFFDIO_REGISTER, A(range)) == 0);
+	CHECK(range->ioctls == (uint64_t)1 << _UFFDIO_WRITEPROTECT); // no more than works
+	static char loader[EMU_ARM64_PAGE_SIZE] __attribute__((aligned(EMU_ARM64_PAGE_SIZE)));
+	range->range.start = A(loader);
+	CHECK(CALL(29, fd, UFFDIO_REGISTER, A(range)) == -EFAULT);
+	CHECK(CALL(29, fd, UFFDIO_REGISTER, A(loader)) == -EFAULT);
+
+	struct uffdio_writeprotect* const protect = (struct uffdio_writeprotect*)(guest + 8192);
+	*protect = (struct uffdio_writeprotect){{page, EMU_ARM64_PAGE_SIZE}, UFFDIO_WRITEPROTECT_MODE_WP};
+	CHECK(CALL(29, fd, UFFDIO_WRITEPROTECT, A(protect)) == 0);
+	protect->mode = 0;
+	CHECK(CALL(29, fd, UFFDIO_WRITEPROTECT, A(protect)) == 0 && emu_arm64_vm_write(&vm, page, "x", 2));
+	protect->mode = 8;
+	CHECK(CALL(29, fd, UFFDIO_WRITEPROTECT, A(protect)) == -EINVAL);
+	struct uffdio_zeropage* const zero = (struct uffdio_zeropage*)(guest + 8192);
+	*zero = (struct uffdio_zeropage){{page, EMU_ARM64_PAGE_SIZE}};
+	CHECK(CALL(29, fd, UFFDIO_ZEROPAGE, A(zero)) == -EINVAL);
+	close(fd);
+	CHECK(emu_arm64_vm_unmap(&vm, page, EMU_ARM64_PAGE_SIZE) == 0);
+}
+
 int main(void)
 {
 	const int access = PROT_READ | PROT_WRITE;
@@ -184,5 +224,6 @@ int main(void)
 	test_sockets();
 	test_fcntl();
 	test_process();
+	test_userfaultfd();
 	return 0;
 }

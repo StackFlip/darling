@@ -8,9 +8,11 @@
 
 #include <errno.h>
 #include <linux/futex.h>
+#include <linux/userfaultfd.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -21,6 +23,7 @@ struct emu_arm64_region {
 	uintptr_t end;
 	int prot;
 	bool dontfork;
+	int write_fault; // the userfaultfd that keeps writers waiting, plus one
 };
 
 struct emu_arm64_waiter {
@@ -80,12 +83,21 @@ static size_t first_overlap(const struct emu_arm64_vm* vm, uintptr_t start)
 	return lo;
 }
 
+// Any change of memory that a userfaultfd protects can let the writers go on. They look again.
+static void wake_writers(struct emu_arm64_vm* vm)
+{
+	pthread_mutex_lock(&vm->wait_lock);
+	pthread_cond_broadcast(&vm->wait_changed);
+	pthread_mutex_unlock(&vm->wait_lock);
+}
+
 static void replace(struct emu_arm64_vm* vm, uintptr_t start, uintptr_t end, int prot, bool present)
 {
 	const size_t first = first_overlap(vm, start);
 	size_t last = first;
-	while (last < vm->count && vm->regions[last].start < end)
-		++last;
+	bool writers = false;
+	for (; last < vm->count && vm->regions[last].start < end; ++last)
+		writers |= vm->regions[last].write_fault != 0;
 
 	struct emu_arm64_region next[3];
 	size_t n = 0;
@@ -105,6 +117,8 @@ static void replace(struct emu_arm64_vm* vm, uintptr_t start, uintptr_t end, int
 	memmove(vm->regions + first + n, vm->regions + last, (vm->count - last) * sizeof(*vm->regions));
 	memcpy(vm->regions + first, next, n * sizeof(*next));
 	vm->count = first + n + vm->count - last;
+	if (writers)
+		wake_writers(vm);
 }
 
 // Callers reserve space for both ends before changing the host mappings.
@@ -464,7 +478,8 @@ void emu_arm64_vm_fork_finish(struct emu_arm64_vm* vm, bool child)
 		// any translations still cached by the surviving CPU.
 		size_t inherited = 0;
 		for (size_t i = 0; i < vm->count; ++i) {
-			const struct emu_arm64_region region = vm->regions[i];
+			struct emu_arm64_region region = vm->regions[i];
+			region.write_fault = 0; // Linux does not protect the child's copy
 			if (region.dontfork)
 				invalidate(vm, region.start, region.end - region.start);
 			else
@@ -496,6 +511,76 @@ bool emu_arm64_vm_register(struct emu_arm64_vm* vm, uintptr_t start, size_t size
 	const bool result = register_locked(vm, start, size, prot);
 	unlock_vm(vm);
 	return result;
+}
+
+static bool writers_wait(const struct emu_arm64_vm* vm, uintptr_t address, size_t size)
+{
+	if (size > UINTPTR_MAX - address)
+		return false;
+	for (size_t i = first_overlap(vm, address); i < vm->count && vm->regions[i].start < address + size; ++i) {
+		if (vm->regions[i].write_fault)
+			return true;
+	}
+	return false;
+}
+
+// Releases the address space until a change of the memory that writers wait for.
+static void wait_for_writes(struct emu_arm64_vm* vm)
+{
+	pthread_mutex_lock(&vm->wait_lock);
+	unlock_vm(vm);
+	pthread_cond_wait(&vm->wait_changed, &vm->wait_lock);
+	pthread_mutex_unlock(&vm->wait_lock);
+	lock_vm(vm, true);
+}
+
+long emu_arm64_vm_userfault_register(struct emu_arm64_vm* vm, int fd, uintptr_t address, size_t size)
+{
+	struct uffdio_register range = {.range = {address, size}, .mode = UFFDIO_REGISTER_MODE_WP};
+	lock_vm(vm, true);
+	long result = -EFAULT;
+	if (access_locked(vm, address, size, PROT_NONE))
+		result = ioctl(fd, UFFDIO_REGISTER, &range) < 0 ? -errno : 0;
+	if (!result && !(range.ioctls & (uint64_t)1 << _UFFDIO_WRITEPROTECT))
+		result = -EINVAL;
+	unlock_vm(vm);
+	return result;
+}
+
+long emu_arm64_vm_write_protect(struct emu_arm64_vm* vm, int fd, uintptr_t address, size_t size, bool protect)
+{
+	struct uffdio_writeprotect range = {{address, size}, protect ? UFFDIO_WRITEPROTECT_MODE_WP : 0};
+	lock_vm(vm, true);
+	long result = -EFAULT;
+	if (size && access_locked(vm, address, size, PROT_NONE))
+		result = !reserve_regions(vm) ? -ENOMEM : ioctl(fd, UFFDIO_WRITEPROTECT, &range) < 0 ? -errno : 0;
+	if (!result) {
+		split_region(vm, address);
+		split_region(vm, address + size);
+		for (size_t i = first_overlap(vm, address); i < vm->count && vm->regions[i].start < address + size; ++i)
+			vm->regions[i].write_fault = protect ? fd + 1 : 0;
+		wake_writers(vm);
+	}
+	unlock_vm(vm);
+	return result;
+}
+
+bool emu_arm64_vm_close_userfault(struct emu_arm64_vm* vm, int fd)
+{
+	bool found = false;
+	lock_vm(vm, true);
+	for (size_t i = 0; i < vm->count; ++i) {
+		if (vm->regions[i].write_fault == fd + 1) {
+			vm->regions[i].write_fault = 0;
+			found = true;
+		}
+	}
+	if (found) {
+		close(fd);
+		wake_writers(vm);
+	}
+	unlock_vm(vm);
+	return found;
 }
 
 bool emu_arm64_vm_access(struct emu_arm64_vm* vm, uintptr_t address, size_t size, int prot)
@@ -549,6 +634,10 @@ long emu_arm64_vm_read_vectors(struct emu_arm64_vm* vm, const struct iovec* loca
 			if (!copied)
 				copied = -EFAULT;
 			break;
+		}
+		if (writers_wait(vm, destination, available)) {
+			wait_for_writes(vm);
+			continue;
 		}
 
 		// Keep the checked guest mappings installed for the duration of the
@@ -604,6 +693,10 @@ bool emu_arm64_vm_write_outputs(struct emu_arm64_vm* vm, const struct emu_arm64_
 			unlock_vm(vm);
 			return false;
 		}
+		if (writers_wait(vm, outputs[i].address, outputs[i].size)) {
+			wait_for_writes(vm);
+			i = SIZE_MAX; // the others may have changed too
+		}
 	}
 	for (size_t i = 0; i < count; ++i) {
 		if (outputs[i].size)
@@ -649,6 +742,8 @@ enum darling_emu_arm64_exchange emu_arm64_vm_exchange(struct emu_arm64_vm* vm, u
 	void* expected, const void* replacement, size_t size)
 {
 	lock_vm(vm, true);
+	while (writers_wait(vm, address, size))
+		wait_for_writes(vm);
 	const enum darling_emu_arm64_exchange result = exchange_locked(vm, address, expected, replacement, size);
 	unlock_vm(vm);
 	return result;

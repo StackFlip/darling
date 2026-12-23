@@ -72,6 +72,14 @@ bool emu_arm64_vm_write_outputs(struct emu_arm64_vm* vm, const struct emu_arm64_
 enum darling_emu_arm64_exchange emu_arm64_vm_exchange(struct emu_arm64_vm* vm, uintptr_t address,
 	void* expected, const void* replacement, size_t size);
 
+// Write protection of guest memory with userfaultfd. A thread that writes to such memory waits in the kernel, so the writes
+// above wait for its end before they lock the address space: the thread that ends it may need to change a mapping first.
+// The file descriptor is one the guest opened. Results are 0 or a negative Linux errno.
+long emu_arm64_vm_userfault_register(struct emu_arm64_vm* vm, int fd, uintptr_t address, size_t size);
+long emu_arm64_vm_write_protect(struct emu_arm64_vm* vm, int fd, uintptr_t address, size_t size, bool protect);
+// Closes a descriptor that protects memory, which ends that. False for any other: the caller closes it.
+bool emu_arm64_vm_close_userfault(struct emu_arm64_vm* vm, int fd);
+
 // Only the wait keeps a reference to the mapping across a blocking syscall.
 long emu_arm64_vm_futex_wait(struct emu_arm64_vm* vm, uintptr_t address, int flags, uint32_t expected,
 	const struct timespec* limit);

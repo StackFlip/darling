@@ -6,12 +6,17 @@
 #include "emu_arm64_vm.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/futex.h>
+#include <linux/userfaultfd.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -378,6 +383,80 @@ static void test_guest_pages(void)
 	emu_arm64_vm_destroy(&vm);
 }
 
+struct guarded_write {
+	struct emu_arm64_vm* vm;
+	uintptr_t address;
+	_Atomic int done;
+};
+
+static void* write_guarded(void* context)
+{
+	struct guarded_write* write = context;
+	CHECK(emu_arm64_vm_write(write->vm, write->address, "new", 4));
+	atomic_store(&write->done, 1);
+	return NULL;
+}
+
+// A program copies a page, moves the copy to its place, and with userfaultfd keeps other threads from writing to the page
+// meanwhile. The loader's writes for those threads must wait too, without holding up the move, and must reach the new page.
+static void test_write_protected_by_userfaultfd(void)
+{
+	const int rw = PROT_READ | PROT_WRITE, flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	const size_t page = EMU_ARM64_PAGE_SIZE;
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	const int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+	if (fd < 0 && (errno == ENOSYS || errno == EPERM)) {
+		puts("no userfaultfd here (a container's seccomp filter can refuse it): its test is skipped");
+		return;
+	}
+	CHECK(fd >= 0);
+	struct uffdio_api api = {.api = UFFD_API, .features = UFFD_FEATURE_WP_UNPOPULATED};
+	CHECK(ioctl(fd, UFFDIO_API, &api) == 0);
+
+	const uintptr_t old = (uintptr_t)emu_arm64_vm_map(&vm, 0, 2 * page, rw, flags, -1, 0);
+	const uintptr_t copy = (uintptr_t)emu_arm64_vm_map(&vm, 0, page, rw, flags, -1, 0);
+	CHECK(emu_arm64_vm_write(&vm, old, "old", 4) && emu_arm64_vm_write(&vm, copy, "copy", 5));
+
+	static char loader[2 * EMU_ARM64_PAGE_SIZE] __attribute__((aligned(EMU_ARM64_PAGE_SIZE)));
+	CHECK(emu_arm64_vm_userfault_register(&vm, fd, (uintptr_t)loader, page) == -EFAULT);
+	CHECK(emu_arm64_vm_write_protect(&vm, fd, (uintptr_t)loader, page, true) == -EFAULT);
+	CHECK(emu_arm64_vm_write_protect(&vm, fd, old, page, true) == -ENOENT); // not registered
+	CHECK(emu_arm64_vm_userfault_register(&vm, fd, old, page) == 0);
+	CHECK(emu_arm64_vm_write_protect(&vm, fd, old, page, true) == 0);
+
+	struct guarded_write write = {.vm = &vm, .address = old + 8};
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, write_guarded, &write) == 0);
+	usleep(50000);
+	CHECK(!atomic_load(&write.done) && emu_arm64_vm_access(&vm, old, page, rw));
+	CHECK(emu_arm64_vm_write(&vm, old + page, "next", 5)); // the page after it is free
+	CHECK(emu_arm64_vm_remap(&vm, copy, page, page, MREMAP_MAYMOVE | MREMAP_FIXED, old) == (long)old);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(strcmp((char*)old, "copy") == 0 && strcmp((char*)old + 8, "new") == 0);
+	CHECK(!emu_arm64_vm_close_userfault(&vm, fd) && close(fd) == 0); // it protects nothing now: the caller closes it
+
+	// Closing the descriptor ends the protection where nothing was moved, and so does asking for that.
+	for (int i = 0; i < 2; ++i) {
+		const int next = (int)syscall(SYS_userfaultfd, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+		api = (struct uffdio_api){.api = UFFD_API, .features = UFFD_FEATURE_WP_UNPOPULATED};
+		CHECK(next >= 0 && ioctl(next, UFFDIO_API, &api) == 0);
+		CHECK(emu_arm64_vm_userfault_register(&vm, next, old, page) == 0);
+		CHECK(emu_arm64_vm_write_protect(&vm, next, old, page, true) == 0);
+		write.done = 0;
+		CHECK(pthread_create(&thread, NULL, write_guarded, &write) == 0);
+		usleep(20000);
+		CHECK(!atomic_load(&write.done));
+		if (i)
+			CHECK(emu_arm64_vm_write_protect(&vm, next, old, page, false) == 0 && pthread_join(thread, NULL) == 0);
+		CHECK(emu_arm64_vm_close_userfault(&vm, next) == !i);
+		if (!i)
+			CHECK(pthread_join(thread, NULL) == 0 && fcntl(next, F_GETFD) == -1);
+		else
+			close(next);
+	}
+	emu_arm64_vm_destroy(&vm);
+}
+
 int main(void)
 {
 	test_guest_pages();
@@ -431,5 +510,6 @@ int main(void)
 	test_futex_unmap(page);
 	test_syscall_buffers(page);
 	test_fork_advice(page);
+	test_write_protected_by_userfaultfd();
 	return 0;
 }

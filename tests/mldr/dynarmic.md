@@ -137,6 +137,15 @@ Assemble and link `dynarmic-gettimeofday-guest.S` using the static smoke
 commands. It checks wall-clock time, the optional timezone result pointer,
 and rejection of an unmapped output. Expect status 59.
 
+## Shared memory entries
+
+Compile and link `dynarmic-memory-share-guest.c` like the hwcaps guest above.
+It makes a memory entry of memory from `mach_vm_allocate`, maps it, and checks
+that both mappings show each other's writes, while other threads write to the
+memory. Darling turns the memory into shared memory for this and holds writers
+off with `userfaultfd`; a container whose seccomp filter refuses that call
+makes the guest fail. Expect status 0.
+
 ## Mach RPC replies
 
 Assemble and link `dynarmic-sendto-guest.S` using the static smoke commands.
