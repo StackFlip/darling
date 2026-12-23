@@ -52,8 +52,20 @@ int mldr_fat_is_magic(const uint8_t* bytes4)
 	return classify(bytes4, &big, &wide);
 }
 
-enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint64_t file_size,
-		const uint32_t prefs[4], uint32_t forced, uint32_t native,
+// Whether a slice is one that entry j of the preferences asks for. The high byte of a subtype holds feature bits
+// (CPU_SUBTYPE_MASK), which do not count.
+static int wanted(const struct mldr_fat_slice* s, const uint32_t prefs[4], const uint32_t subprefs[4], unsigned j)
+{
+	const uint32_t features = 0xff000000u;
+
+	if (prefs == NULL || prefs[j] == 0 || s->cputype != prefs[j])
+		return 0;
+	return subprefs == NULL || (subprefs[j] | features) == MLDR_FAT_ANY_SUBTYPE ||
+		((s->cpusubtype ^ subprefs[j]) & ~features) == 0;
+}
+
+enum mldr_fat_result mldr_fat_select_arch(const uint8_t* data, size_t len, uint64_t file_size,
+		const uint32_t prefs[4], const uint32_t subprefs[4], uint32_t forced, uint32_t native,
 		const uint32_t* fallbacks, size_t nfallbacks, struct mldr_fat_slice* out)
 {
 	int big, wide;
@@ -103,7 +115,7 @@ enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint
 
 		for (unsigned j = 0; j < 4; j++)
 		{
-			if (prefs != NULL && prefs[j] != 0 && s.cputype == prefs[j])
+			if (wanted(&s, prefs, subprefs, j))
 			{
 				if (j < pref_index)
 				{
@@ -154,6 +166,13 @@ enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint
 		return MLDR_FAT_NO_MATCH;
 
 	return MLDR_FAT_OK;
+}
+
+enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint64_t file_size,
+		const uint32_t prefs[4], uint32_t forced, uint32_t native,
+		const uint32_t* fallbacks, size_t nfallbacks, struct mldr_fat_slice* out)
+{
+	return mldr_fat_select_arch(data, len, file_size, prefs, NULL, forced, native, fallbacks, nfallbacks, out);
 }
 
 enum mldr_fat_result mldr_fat_select(const uint8_t* data, size_t len, uint64_t file_size,

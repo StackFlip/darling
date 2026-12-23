@@ -603,8 +603,8 @@ static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char*
 		exit(1);
 	}
 
-	switch (mldr_fat_select_chain(header, (size_t) got, (uint64_t) st.st_size, lr->bprefs, (uint32_t) forced_arch,
-			native, fallbacks, nfallbacks, &slice))
+	switch (mldr_fat_select_arch(header, (size_t) got, (uint64_t) st.st_size, lr->bprefs, lr->bsubprefs,
+			(uint32_t) forced_arch, native, fallbacks, nfallbacks, &slice))
 	{
 		case MLDR_FAT_OK:
 			// a slice picked by preference or force that only an external emulator runs, or one whose
@@ -841,11 +841,17 @@ static void process_special_env(struct load_results* lr) {
 	const char* str;
 	static char root_path[4096];
 
-	lr->bprefs[0] = lr->bprefs[1] = lr->bprefs[2] = lr->bprefs[3] = 0;
+	for (int i = 0; i < 4; i++)
+	{
+		lr->bprefs[i] = 0;
+		lr->bsubprefs[i] = MLDR_FAT_ANY_SUBTYPE;
+	}
 	str = getenv("__mldr_bprefs");
 
 	if (str != NULL) {
-		sscanf(str, "%x,%x,%x,%x", &lr->bprefs[0], &lr->bprefs[1], &lr->bprefs[2], &lr->bprefs[3]);
+		// the types, then the subtypes, which may be missing
+		sscanf(str, "%x,%x,%x,%x,%x,%x,%x,%x", &lr->bprefs[0], &lr->bprefs[1], &lr->bprefs[2], &lr->bprefs[3],
+			&lr->bsubprefs[0], &lr->bsubprefs[1], &lr->bsubprefs[2], &lr->bsubprefs[3]);
 	}
 
 	// Without a path the static address would name an abstract socket, which is not where

@@ -282,6 +282,7 @@ struct load_results {
 	int32_t cputype;
 	unsigned long base;
 	uint32_t bprefs[4];
+	uint32_t bsubprefs[4]; // the subtype each entry of bprefs wants, or CPU_SUBTYPE_ANY
 	char* root_path;
 	size_t root_path_length;
 	unsigned long stack_top;

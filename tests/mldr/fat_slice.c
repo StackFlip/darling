@@ -205,5 +205,26 @@ int main(void)
 			s.cputype == ARM64 && s.offset == 0x3000, "native arm64 beats both fallbacks");
 	}
 
+	{
+		// subtype preferences (posix_spawnattr_setarchpref_np): a slice matches when its subtype without the
+		// feature bits is the wanted one, or any is wanted
+		const uint32_t any = 0xffffffffu;
+		struct arch arms[] = { { ARM64, 0x80000002u, 0x1000, 0x10 }, { ARM64, 0, 0x2000, 0x10 }, { X86_64, 3, 0x3000, 0x10 } };
+		size_t n = build(buf, 1, 0, 3, arms, 3);
+		const uint32_t want[4] = { ARM64, X86_64, 0, 0 };
+		const uint32_t plain[4] = { 0, any, any, any }, second[4] = { 2, any, any, any };
+		const uint32_t none[4] = { 7, any, any, any }, all[4] = { any, any, any, any };
+		check(mldr_fat_select_arch(buf, n, 0x4000, want, plain, 0, X86_64, NULL, 0, &s) == MLDR_FAT_OK &&
+			s.offset == 0x2000, "a subtype preference skips the slice of another subtype");
+		check(mldr_fat_select_arch(buf, n, 0x4000, want, second, 0, X86_64, NULL, 0, &s) == MLDR_FAT_OK &&
+			s.offset == 0x1000, "feature bits of the slice do not count");
+		check(mldr_fat_select_arch(buf, n, 0x4000, want, none, 0, X86_64, NULL, 0, &s) == MLDR_FAT_OK &&
+			s.offset == 0x3000, "an entry whose subtype the file lacks is skipped");
+		check(mldr_fat_select_arch(buf, n, 0x4000, want, all, 0, X86_64, NULL, 0, &s) == MLDR_FAT_OK &&
+			s.offset == 0x1000, "any subtype takes the first slice of the type");
+		check(mldr_fat_select_arch(buf, n, 0x4000, want, NULL, 0, X86_64, NULL, 0, &s) == MLDR_FAT_OK &&
+			s.offset == 0x1000, "no subtype list means any subtype");
+	}
+
 	return failures ? 1 : 0;
 }

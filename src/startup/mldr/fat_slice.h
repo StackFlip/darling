@@ -30,6 +30,8 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // the largest architecture table.
 #define MLDR_FAT_MAX_HEADER (8 + MLDR_FAT_MAX_ARCHES * 32)
 
+#define MLDR_FAT_ANY_SUBTYPE 0xffffffffu // CPU_SUBTYPE_ANY
+
 struct mldr_fat_slice
 {
 	uint64_t offset;
@@ -61,13 +63,19 @@ int mldr_fat_is_magic(const uint8_t* bytes4);
  *
  * Selection: with `forced` nonzero the last slice of that cputype; otherwise
  * the slice matching the earliest nonzero entry of `prefs` (the first one among
- * equals); otherwise the last slice of `native`, else the first slice of
+ * equals). `subprefs`, if given, names the subtype each entry of `prefs` wants,
+ * without feature bits, or MLDR_FAT_ANY_SUBTYPE. Otherwise the last slice of `native`, else the first slice of
  * `fallback` (nonzero only where the host can run a second ABI).
  */
 enum mldr_fat_result mldr_fat_select(const uint8_t* data, size_t len, uint64_t file_size,
 		const uint32_t prefs[4], uint32_t forced, uint32_t native, uint32_t fallback,
 		struct mldr_fat_slice* out);
 
+enum mldr_fat_result mldr_fat_select_arch(const uint8_t* data, size_t len, uint64_t file_size,
+		const uint32_t prefs[4], const uint32_t subprefs[4], uint32_t forced, uint32_t native,
+		const uint32_t* fallbacks, size_t nfallbacks, struct mldr_fat_slice* out);
+
+// The same for any subtype.
 enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint64_t file_size,
 		const uint32_t prefs[4], uint32_t forced, uint32_t native,
 		const uint32_t* fallbacks, size_t nfallbacks, struct mldr_fat_slice* out);
