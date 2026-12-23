@@ -28,8 +28,9 @@ int main(void)
 		{"hw.optional.arm.FEAT_DotProd", 1},
 		{"hw.optional.arm.FEAT_FP16", 1},
 		{"hw.optional.arm.FEAT_RDM", 1},
+		{"hw.optional.arm.FEAT_JSCVT", 1},
+		{"hw.optional.arm.FEAT_FRINTTS", 1},
 		{"hw.optional.arm.FEAT_FHM", 0},
-		{"hw.optional.arm.FEAT_FRINTTS", 0},
 		{"hw.optional.arm.FEAT_SSBS", 0},
 	};
 	int failures = 0;

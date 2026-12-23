@@ -14,6 +14,7 @@ ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|arm64_vm|arm64_syscall|a
 
 `mldr_dynarmic_simd` compares the half-precision and the rounding doubling
 multiply-accumulate instructions with values computed in wider host arithmetic.
+It compares the instructions of FEAT_FRINTTS and FEAT_JSCVT with the C library.
 
 With this build installed, cross-assemble and statically link the smoke fixture
 using Clang and Darling's cctools `ld64`. Sign it using the build's

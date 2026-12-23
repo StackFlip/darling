@@ -6,7 +6,8 @@
  * against an oracle that computes in binary64 and rounds to binary16 once in
  * integer arithmetic (Arm ARM, FPRound and FPToFixed), and FEAT_RDM against
  * the formula in the Arm ARM in 128-bit integers, with the cumulative
- * saturation flag.
+ * saturation flag. FEAT_FRINTTS and FEAT_JSCVT against the C library, the
+ * former with the invalid and inexact flags.
  */
 
 #include "emu_arm64_backend.h"
@@ -439,6 +440,115 @@ static bool run_rdm(struct darling_emu_arm64* cpu, const struct rdm_test* test)
 	return false;
 }
 
+/* FRINT32Z, FRINT32X, FRINT64Z, FRINT64X */
+struct frint_test {
+	uint32_t instruction;
+	const char* name;
+	unsigned int width; /* bits of an element */
+	unsigned int lanes;
+	unsigned int range; /* bits of the integer */
+	bool current; /* rounds as FPCR says, not towards zero */
+};
+
+static const struct frint_test frint_tests[] = {
+	{0x1e684020, "frint32z d0, d1", 64, 1, 32, false},
+	{0x1e68c020, "frint32x d0, d1", 64, 1, 32, true},
+	{0x1e694020, "frint64z d0, d1", 64, 1, 64, false},
+	{0x1e69c020, "frint64x d0, d1", 64, 1, 64, true},
+	{0x1e284020, "frint32z s0, s1", 32, 1, 32, false},
+	{0x1e29c020, "frint64x s0, s1", 32, 1, 64, true},
+	{0x4e21e820, "frint32z v0.4s, v1.4s", 32, 4, 32, false},
+	{0x6e21e820, "frint32x v0.4s, v1.4s", 32, 4, 32, true},
+	{0x4e21f820, "frint64z v0.4s, v1.4s", 32, 4, 64, false},
+	{0x6e21f820, "frint64x v0.4s, v1.4s", 32, 4, 64, true},
+	{0x2e21e820, "frint32x v0.2s, v1.2s", 32, 2, 32, true},
+	{0x4e61e820, "frint32z v0.2d, v1.2d", 64, 2, 32, false},
+	{0x6e61e820, "frint32x v0.2d, v1.2d", 64, 2, 32, true},
+	{0x4e61f820, "frint64z v0.2d, v1.2d", 64, 2, 64, false},
+	{0x6e61f820, "frint64x v0.2d, v1.2d", 64, 2, 64, true},
+};
+
+/* Values around the ends of both integer ranges, halves, zeros, infinities, NaNs, and any others. */
+static double random_double(void)
+{
+	static const double special[] = {
+		0.0, -0.0, INFINITY, -INFINITY, NAN, 0.5, -0.5, 1.5, -2.5, 0x1p31, -0x1p31, 0x1p63, -0x1p63, 0x1p32, 0x1p-1060,
+		0x1.fffffffcp30, -0x1.00000001p31, 0x1.fffffffep30, 0x1.ffffffffffffcp30, 0x1.fffffep30, 0x1.fffffep62, 0x1p84,
+	};
+	const uint64_t random = next_random();
+	if (random % 4 == 0)
+		return special[(random >> 8) % (sizeof(special) / sizeof(special[0]))];
+	const double value = ldexp((double)(int64_t)next_random(), -(int)(random >> 8) % 80);
+	return random & 4 ? value * 0x1p30 : value;
+}
+
+static double to_integral(double value, enum rounding rounding)
+{
+	switch (rounding) {
+	case UP: return ceil(value);
+	case DOWN: return floor(value);
+	case ZERO: return trunc(value);
+	default: return nearbyint(value); /* to the even one in the default environment */
+	}
+}
+
+static bool run_frint(struct darling_emu_arm64* cpu, const struct frint_test* test, enum rounding rounding)
+{
+	struct darling_emu_arm64_state state = {.pc = CODE, .fpcr = (uint32_t)rounding << 22};
+	const double limit = ldexp(1, (int)test->range - 1);
+	uint64_t expected[2] = {0, 0};
+	uint32_t flags = 0;
+	memset(state.v[0], 0xa5, sizeof(state.v[0]));
+	/* What is above the operand must not matter. */
+	state.v[1][0] = state.v[1][1] = UINT64_C(0x7ff0000000000001);
+	for (unsigned int i = 0; i < test->lanes; ++i) {
+		double value = random_double();
+		if (test->width == 32) {
+			const float narrow = (float)value;
+			value = narrow;
+			memcpy((char*)state.v[1] + 4 * i, &narrow, 4);
+		} else {
+			memcpy(&state.v[1][i], &value, 8);
+		}
+		double result = to_integral(value, test->current ? rounding : ZERO);
+		if (!(result >= -limit && result < limit)) {
+			result = -limit;
+			flags |= 1; /* IOC */
+		} else if (result != value) {
+			flags |= 16; /* IXC */
+		}
+		const float narrow = (float)result;
+		memcpy((char*)expected + test->width / 8 * i, test->width == 32 ? (const void*)&narrow : &result, test->width / 8);
+	}
+	const uint64_t n[2] = {state.v[1][0], state.v[1][1]};
+	const struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+	if (stop.reason == DARLING_EMU_ARM64_SVC && (state.fpsr & 0x1f) == flags && memcmp(state.v[0], expected, sizeof(expected)) == 0)
+		return true;
+	fprintf(stderr, "%s, rounding %d: reason %d, flags %#x, expected %#x; %016llx%016llx, expected %016llx%016llx (n %016llx%016llx)\n",
+		test->name, (int)rounding, (int)stop.reason, (unsigned int)state.fpsr & 0x1f, (unsigned int)flags,
+		(unsigned long long)state.v[0][1], (unsigned long long)state.v[0][0], (unsigned long long)expected[1],
+		(unsigned long long)expected[0], (unsigned long long)n[1], (unsigned long long)n[0]);
+	return false;
+}
+
+/* fjcvtzs w0, d1: the integer part modulo 2^32, and Z if the result is the operand */
+static bool run_jscvt(struct darling_emu_arm64* cpu)
+{
+	struct darling_emu_arm64_state state = {.pc = CODE, .x = {UINT64_MAX}, .pstate = UINT32_C(0xb0000000)};
+	const double value = random_double();
+	memcpy(state.v[1], &value, 8);
+	uint32_t expected = 0;
+	if (isfinite(value))
+		expected = (uint32_t)(int64_t)fmod(trunc(value), 0x1p32);
+	const bool exact = (double)(int32_t)expected == value && !(value == 0 && signbit(value));
+	const struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+	if (stop.reason == DARLING_EMU_ARM64_SVC && state.x[0] == expected && state.pstate >> 28 == (exact ? 4 : 0))
+		return true;
+	fprintf(stderr, "fjcvtzs w0, d1 of %a: reason %d, %#llx, expected %#x; flags %#x, expected %d\n", value, (int)stop.reason,
+		(unsigned long long)state.x[0], (unsigned int)expected, (unsigned int)(state.pstate >> 28), exact ? 4 : 0);
+	return false;
+}
+
 int main(void)
 {
 	struct code code = {.words = {0, 0xd4000001 /* svc #0 */}};
@@ -464,6 +574,20 @@ int main(void)
 			passed = run_rdm(cpu, &rdm_tests[i]);
 		failures += !passed;
 	}
+	for (size_t i = 0; i < sizeof(frint_tests) / sizeof(frint_tests[0]); ++i) {
+		code.words[0] = frint_tests[i].instruction;
+		darling_emu_arm64_invalidate(process, CODE, sizeof(code));
+		bool passed = true;
+		for (unsigned int round = 0; passed && round < ROUNDS; ++round)
+			passed = run_frint(cpu, &frint_tests[i], (enum rounding)(round % 4));
+		failures += !passed;
+	}
+	code.words[0] = 0x1e7e0020;
+	darling_emu_arm64_invalidate(process, CODE, sizeof(code));
+	bool passed = true;
+	for (unsigned int round = 0; passed && round < ROUNDS; ++round)
+		passed = run_jscvt(cpu);
+	failures += !passed;
 	darling_emu_arm64_destroy(cpu);
 	darling_emu_arm64_destroy_process(process);
 	return failures != 0;
