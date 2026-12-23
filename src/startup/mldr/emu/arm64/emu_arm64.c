@@ -50,19 +50,21 @@
 #define BACKEND_LIB "libdarling-dynarmic.so"
 
 // The instruction sets that the translator implements, as Linux ARM64 AT_HWCAP bits and as Darwin commpage bits.
-// They describe the backend, not the x86 host, so both lists change only together with it. Half-precision, FHM, RDM,
-// JSCVT, FRINTTS, SSBS and SB are absent because the backend does not decode all of their instructions.
+// They describe the backend, not the x86 host, so both lists change only together with it. FHM,
+// JSCVT, FCMA, FRINTTS, SSBS and SB are absent because the backend does not decode all of their instructions.
 enum {
 	LINUX_HWCAP_FP = 0, LINUX_HWCAP_ASIMD = 1, LINUX_HWCAP_AES = 3, LINUX_HWCAP_PMULL = 4, LINUX_HWCAP_SHA1 = 5,
 	LINUX_HWCAP_SHA2 = 6, LINUX_HWCAP_CRC32 = 7, LINUX_HWCAP_ATOMICS = 8, LINUX_HWCAP_LRCPC = 15,
-	LINUX_HWCAP_SHA3 = 17, LINUX_HWCAP_ASIMDDP = 20, LINUX_HWCAP_SHA512 = 21, LINUX_HWCAP_ILRCPC = 26,
+	LINUX_HWCAP_FPHP = 9, LINUX_HWCAP_ASIMDHP = 10, LINUX_HWCAP_ASIMDRDM = 12, LINUX_HWCAP_SHA3 = 17,
+	LINUX_HWCAP_ASIMDDP = 20, LINUX_HWCAP_SHA512 = 21, LINUX_HWCAP_ILRCPC = 26,
 };
 #define HWCAP_BIT(name) (UINT64_C(1) << LINUX_HWCAP_##name)
 #define GUEST_ARM64_HWCAP (HWCAP_BIT(FP) | HWCAP_BIT(ASIMD) | HWCAP_BIT(AES) | HWCAP_BIT(PMULL) | HWCAP_BIT(SHA1) | \
 	HWCAP_BIT(SHA2) | HWCAP_BIT(CRC32) | HWCAP_BIT(ATOMICS) | HWCAP_BIT(LRCPC) | HWCAP_BIT(SHA3) | \
-	HWCAP_BIT(ASIMDDP) | HWCAP_BIT(SHA512) | HWCAP_BIT(ILRCPC))
+	HWCAP_BIT(ASIMDDP) | HWCAP_BIT(SHA512) | HWCAP_BIT(ILRCPC) | HWCAP_BIT(FPHP) | HWCAP_BIT(ASIMDHP) | \
+	HWCAP_BIT(ASIMDRDM))
 #define GUEST_ARM64_COMMPAGE_CAPS (kHasNeon | kHasVfp | kHasFMA | kCache64 | kHasARMv8Crypto | kHasARMv81Atomics | \
-	kHasARMv8Crc32 | kHasARMv82SHA512 | kHasARMv82SHA3)
+	kHasARMv8Crc32 | kHasARMv82SHA512 | kHasARMv82SHA3 | kHasNeonFP16 | kHasNeonHPFP)
 
 static uint8_t online_cpus(void)
 {

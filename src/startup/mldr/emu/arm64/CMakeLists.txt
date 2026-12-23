@@ -7,9 +7,12 @@ set(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT ON)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(BUILD_SHARED_LIBS OFF)
-# Darling also builds the Mach-O fmt(1) executable. Supply the host fmt
-# package so Dynarmic never adds its bundled library under that target name.
-find_package(fmt CONFIG REQUIRED)
+# Darling also builds the Mach-O fmt(1) executable, so Dynarmic must not add its
+# bundled library under that target name. The headers alone are enough, and unlike
+# the host's shared library they can go into the static loader.
+add_library(fmt::fmt INTERFACE IMPORTED)
+target_include_directories(fmt::fmt INTERFACE "${DYNARMIC_SOURCE_DIR}/externals/fmt/include")
+target_compile_definitions(fmt::fmt INTERFACE FMT_HEADER_ONLY=1)
 # Keep imported include directories in their native compiler search order.
 set(CMAKE_NO_SYSTEM_FROM_IMPORTED ON)
 add_subdirectory("${DYNARMIC_SOURCE_DIR}" dynarmic EXCLUDE_FROM_ALL)
@@ -34,6 +37,12 @@ target_link_options(mldr_dynarmic_test PRIVATE -pthread)
 target_link_libraries(mldr_dynarmic_test PRIVATE darling-dynarmic)
 add_test(NAME mldr_dynarmic COMMAND mldr_dynarmic_test)
 set_tests_properties(mldr_dynarmic PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:darling-dynarmic>")
+
+add_executable(mldr_dynarmic_simd_test "${CMAKE_SOURCE_DIR}/tests/mldr/dynarmic_simd.c")
+target_include_directories(mldr_dynarmic_simd_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(mldr_dynarmic_simd_test PRIVATE darling-dynarmic m)
+add_test(NAME mldr_dynarmic_simd COMMAND mldr_dynarmic_simd_test)
+set_tests_properties(mldr_dynarmic_simd PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:darling-dynarmic>")
 
 add_executable(mldr_arm64_vm_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_vm.c" emu_arm64_vm.c)
 target_include_directories(mldr_arm64_vm_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
