@@ -203,6 +203,28 @@ static void test_anonymous_placement(void)
 	emu_arm64_vm_destroy(&vm);
 }
 
+// SHARED_REGION_BASE_ARM64 and SHARED_REGION_SIZE_ARM64 (osfmk/mach/shared_region.h): dyld maps its cache there at
+// fixed addresses, after the program has allocated memory.
+static void test_anonymous_memory_leaves_the_shared_region_free(void)
+{
+	const uint64_t region = UINT64_C(0x180000000), region_end = region + UINT64_C(0x100000000);
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	// The first address of a process is random.
+	for (int i = 0; i < 2000; ++i) {
+		struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+		const long address = emu_arm64_vm_map(&vm, 0, EMU_ARM64_PAGE_SIZE, PROT_READ, flags, -1, 0);
+		CHECK(address > 0);
+		CHECK((uint64_t)address >= region_end || (uint64_t)address + EMU_ARM64_PAGE_SIZE <= region);
+		CHECK(emu_arm64_vm_unmap(&vm, address, EMU_ARM64_PAGE_SIZE) == 0);
+		emu_arm64_vm_destroy(&vm);
+	}
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	const long cache = emu_arm64_vm_map(&vm, region, EMU_ARM64_PAGE_SIZE, PROT_READ, flags | MAP_FIXED, -1, 0);
+	CHECK((uint64_t)cache == region);
+	CHECK(emu_arm64_vm_unmap(&vm, cache, EMU_ARM64_PAGE_SIZE) == 0);
+	emu_arm64_vm_destroy(&vm);
+}
+
 static void test_fork_advice(size_t page)
 {
 	struct invalidation event = {0};
@@ -305,6 +327,7 @@ int main(void)
 {
 	test_remap();
 	test_anonymous_placement();
+	test_anonymous_memory_leaves_the_shared_region_free();
 	struct invalidation event = {0};
 	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
 	vm.invalidate = invalidate;

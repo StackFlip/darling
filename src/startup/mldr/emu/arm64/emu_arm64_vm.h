@@ -15,9 +15,12 @@
 #include "emu_arm64_backend.h"
 
 #define EMU_ARM64_PAGE_SIZE 16384UL
-// Preferred range for anonymous mappings without a usable hint. The upper
-// bound matches the default non-extended iPhoneOS ARM64 Mach VM limit.
-#define EMU_ARM64_ANON_BASE UINT64_C(0x200000000)
+// Preferred range for anonymous mappings without a usable hint. It starts above
+// the shared region at 0x180000000, where dyld maps its cache at fixed addresses,
+// with 2 GiB to spare for a larger region than the 4 GiB of
+// SHARED_REGION_SIZE_ARM64. The upper bound matches the default non-extended
+// iPhoneOS ARM64 Mach VM limit.
+#define EMU_ARM64_ANON_BASE UINT64_C(0x300000000)
 #define EMU_ARM64_ANON_LIMIT UINT64_C(0xfc0000000)
 
 struct emu_arm64_region;
