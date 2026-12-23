@@ -1,16 +1,19 @@
 # Dynarmic backend checks
 
-Use an x86-64 Linux host with Clang, Boost headers, and the host fmt CMake
-package. Initialize the pinned Darling Dynarmic submodule and its dependencies.
+Use an x86-64 Linux host with Clang and Boost headers. Initialize the pinned
+Darling Dynarmic submodule and its dependencies, including the bundled fmt.
 CMake uses the checked-out sources and installed packages without downloading
 dependencies.
 
 ```sh
 git submodule update --init --recursive src/external/dynarmic
 cmake -S . -B build -DWITH_DYNARMIC=ON -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON
-cmake --build build --target mldr mldr_dynarmic_test mldr_rpc_arch_test
-ctest --test-dir build -R 'mldr_(dynarmic|rpc_arch)$' --output-on-failure
+cmake --build build --target mldr mldr_dynarmic_test mldr_dynarmic_simd_test mldr_rpc_arch_test
+ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|rpc_arch)$' --output-on-failure
 ```
+
+`mldr_dynarmic_simd` compares the half-precision and the rounding doubling
+multiply-accumulate instructions with values computed in wider host arithmetic.
 
 With this build installed, cross-assemble and statically link the smoke fixture
 using Clang and Darling's cctools `ld64`. Sign it using the build's
@@ -59,6 +62,14 @@ It spawns itself once with `POSIX_SPAWN_SETPGROUP` and once with
 leaders. The first inherits the parent's session and the second creates a new
 session. The parent stays in its original group and session.
 
+## Universal binaries
+
+Compile and link `dynarmic-fat-spawn-guest.c` once for x86-64 and once for
+ARM64 as in the dynamic smoke test, join both with `lipo -create`, sign the
+result and launch it. It starts itself from a process of each architecture,
+with and without an explicit binary preference. Without one, a process starts
+the slice of its own architecture. Expect exit status 0.
+
 ## Guest pthreads
 
 Assemble and link `dynarmic-pthread-guest.S` using the dynamic smoke commands
@@ -68,8 +79,8 @@ The program creates and joins a pthread. The worker checks its own
 to the parent.
 
 The ordinary pthread path requires Linux `futex_waitv`. The current backend
-supports caller-allocated pthread objects. Workqueues, signal delivery,
-general ELF symbol calls, and arm64e require further support.
+supports caller-allocated pthread objects. General ELF symbol calls and
+arm64e require further support.
 
 ## Guest signals
 
