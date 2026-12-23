@@ -146,6 +146,15 @@ memory. Darling turns the memory into shared memory for this and holds writers
 off with `userfaultfd`; a container whose seccomp filter refuses that call
 makes the guest fail. Expect status 0.
 
+## Path of a new program
+
+Compile and link `dynarmic-spawn-path-guest.c` like the hwcaps guest above. It
+starts a copy of itself with `posix_spawn()`, and with `execve()` from a child,
+and asks `proc_pidpath()` for the path of the child as soon as the call is over,
+before the loader of the new program had time to say anything. It then ends the
+child with `kill()`, which must reach it. `/tmp` has to be writable. Expect
+status 0.
+
 ## Mach RPC replies
 
 Assemble and link `dynarmic-sendto-guest.S` using the static smoke commands.

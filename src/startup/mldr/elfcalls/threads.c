@@ -361,7 +361,7 @@ static void* darling_thread_entry(void* p)
 #if DARLING_EMU_GUEST_ARM64
 	if (args.arm64) {
 		if (!emu_arm64_store_thread_port((uintptr_t)tsd_base, thread_self_port)) {
-			dserver_rpc_explicit_checkout(t_server_socket, -1, false);
+			dserver_rpc_explicit_checkout(t_server_socket, -1, false, NULL, 0);
 			__mldr_close_rpc_socket(t_server_socket);
 			in_args->arm64_start_error = EFAULT;
 			__atomic_store_n(&in_args->pth, NULL, __ATOMIC_RELEASE);
@@ -513,9 +513,9 @@ int __darling_thread_terminate(void* stackaddr,
 	if (pthread_sigmask(SIG_SETMASK, &async_signals, NULL) != 0) abort();
 
 	if (t_server_socket != -1) {
-		checkout_result = dserver_rpc_explicit_checkout(t_server_socket, -1, false);
+		checkout_result = dserver_rpc_explicit_checkout(t_server_socket, -1, false, NULL, 0);
 	} else {
-		checkout_result = dserver_rpc_checkout(-1, false);
+		checkout_result = dserver_rpc_checkout(-1, false, NULL, 0);
 	}
 
 	if (checkout_result < 0) {
