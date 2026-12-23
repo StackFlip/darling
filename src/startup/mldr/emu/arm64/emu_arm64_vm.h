@@ -78,6 +78,8 @@ long emu_arm64_vm_futex_wake(struct emu_arm64_vm* vm, uintptr_t address, int fla
 long emu_arm64_vm_map(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot, int flags, int fd, off_t offset);
 long emu_arm64_vm_protect(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot);
 long emu_arm64_vm_advise(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int advice);
+long emu_arm64_vm_remap(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size, size_t new_size,
+	int flags, uintptr_t new_addr);
 long emu_arm64_vm_unmap(struct emu_arm64_vm* vm, uintptr_t addr, size_t size);
 
 #endif

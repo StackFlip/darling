@@ -245,8 +245,65 @@ static void test_fork_advice(size_t page)
 	emu_arm64_vm_destroy(&vm);
 }
 
+static void test_remap(void)
+{
+	struct invalidation event = {0};
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	vm.invalidate = invalidate;
+	vm.context = &event;
+	const size_t size = EMU_ARM64_PAGE_SIZE;
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	const int rw = PROT_READ | PROT_WRITE;
+	const uintptr_t from = emu_arm64_vm_map(&vm, 0, size, rw, flags, -1, 0);
+	const uintptr_t to = emu_arm64_vm_map(&vm, 0, 3 * size, PROT_READ, flags, -1, 0);
+	CHECK((intptr_t)from > 0 && (intptr_t)to > 0);
+	*(int*)from = 31;
+
+	// Move onto the middle of another guest mapping, with the protection of the source.
+	CHECK(emu_arm64_vm_remap(&vm, from, size, size, MREMAP_FIXED, to + size) == -EINVAL);
+	CHECK(emu_arm64_vm_remap(&vm, from, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, from) == -EINVAL);
+	CHECK(emu_arm64_vm_remap(&vm, from, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, to + size) == (long)(to + size));
+	CHECK(!emu_arm64_vm_access(&vm, from, 1, PROT_NONE) && *(int*)(to + size) == 31);
+	CHECK(emu_arm64_vm_access(&vm, to + size, size, rw) && !emu_arm64_vm_access(&vm, to, 1, PROT_WRITE));
+	CHECK(!emu_arm64_vm_access(&vm, to + 2 * size, 1, PROT_WRITE) && emu_arm64_vm_access(&vm, to, 3 * size, PROT_READ));
+	CHECK(emu_arm64_vm_remap(&vm, from, size, size, MREMAP_MAYMOVE, 0) == -EFAULT);
+
+	// Grow by moving, then shrink in place.
+	const long grown = emu_arm64_vm_remap(&vm, to + size, size, 4 * size, MREMAP_MAYMOVE, 0);
+	CHECK(grown > 0 && grown % size == 0 && *(int*)grown == 31);
+	CHECK(emu_arm64_vm_access(&vm, grown, 4 * size, rw) && !emu_arm64_vm_access(&vm, to + size, 1, PROT_NONE));
+	CHECK(emu_arm64_vm_remap(&vm, grown, 4 * size, size, 0, 0) == grown);
+	CHECK(emu_arm64_vm_access(&vm, grown, size, rw) && !emu_arm64_vm_access(&vm, grown + size, 1, PROT_NONE));
+
+	// A host mapping in a guest hole is not a target.
+	int* host = mmap((void*)from, size, rw, flags | MAP_FIXED_NOREPLACE, -1, 0);
+	CHECK((uintptr_t)host == from);
+	*host = 27;
+	CHECK(emu_arm64_vm_remap(&vm, grown, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, from) == -EEXIST);
+	CHECK(*host == 27 && *(int*)grown == 31 && emu_arm64_vm_access(&vm, grown, size, rw));
+	CHECK(munmap(host, size) == 0);
+
+	// A size of zero makes a second view of a shared mapping.
+	const long shared = emu_arm64_vm_map(&vm, 0, size, rw, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	const long view = emu_arm64_vm_remap(&vm, shared, 0, size, MREMAP_MAYMOVE, 0);
+	CHECK(shared > 0 && view > 0 && view != shared);
+	*(int*)shared = 8;
+	CHECK(*(int*)view == 8 && emu_arm64_vm_access(&vm, shared, size, rw) && emu_arm64_vm_access(&vm, view, size, rw));
+
+	// Discarding memory also discards its translations.
+	const unsigned int before = event.count;
+	CHECK(emu_arm64_vm_advise(&vm, grown, size, MADV_DONTNEED) == 0 && *(int*)grown == 0);
+	CHECK(event.count == before + 1);
+	CHECK(emu_arm64_vm_advise(&vm, grown, size, MADV_WILLNEED) == 0 && event.count == before + 1);
+	CHECK(emu_arm64_vm_advise(&vm, grown, size, 12345) == -EINVAL);
+	CHECK(emu_arm64_vm_unmap(&vm, grown, size) == 0 && emu_arm64_vm_unmap(&vm, to, 3 * size) == 0);
+	CHECK(emu_arm64_vm_unmap(&vm, shared, size) == 0 && emu_arm64_vm_unmap(&vm, view, size) == 0);
+	emu_arm64_vm_destroy(&vm);
+}
+
 int main(void)
 {
+	test_remap();
 	test_anonymous_placement();
 	struct invalidation event = {0};
 	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;

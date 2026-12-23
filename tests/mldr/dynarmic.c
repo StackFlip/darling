@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -166,6 +167,238 @@ static void* run_until_interrupted(void* context)
 	return NULL;
 }
 
+/*
+ * Direct memory: guest addresses are host addresses, and the callbacks only see
+ * accesses that fault. The fixture has a code page, a data page and a page the
+ * guest cannot access; the callbacks count the calls they get.
+ */
+struct direct {
+	uint32_t* code;
+	uint64_t* data;
+	uint64_t* closed;
+	uint64_t tpidrro;
+	_Atomic unsigned int data_callbacks;
+};
+
+enum direct_entry {
+	D_LOAD = 0, D_STORE = 2, D_TPIDRRO = 4, D_EXCLUSIVE_ADD = 6, D_ATOMIC_ADD = 13, D_SPIN = 18, D_LOAD_PAIR = 20,
+	D_END = 23,
+};
+
+static const uint32_t direct_code[D_END] = {
+	[D_LOAD] = 0xf9400040, // ldr x0, [x2]
+	0xd4000001, // svc #0
+	[D_STORE] = 0xf9000040, // str x0, [x2]
+	0xd4000001, // svc #0
+	[D_TPIDRRO] = 0xd53bd061, // mrs x1, tpidrro_el0
+	0xd4000001, // svc #0
+	[D_EXCLUSIVE_ADD] = 0xc85ffc40, // ldaxr x0, [x2]
+	0x91000400, // add x0, x0, #1
+	0xc804fc40, // stlxr w4, x0, [x2]
+	0x35ffffa4, // cbnz w4, D_EXCLUSIVE_ADD
+	0xf1000463, // subs x3, x3, #1
+	0x54ffff61, // b.ne D_EXCLUSIVE_ADD
+	0xd4000001, // svc #0
+	[D_ATOMIC_ADD] = 0xd2800020, // mov x0, #1
+	0xf8e00041, // ldaddal x0, x1, [x2]
+	0xf1000463, // subs x3, x3, #1
+	0x54ffffa1, // b.ne D_ATOMIC_ADD
+	0xd4000001, // svc #0
+	[D_SPIN] = 0xf9000040, // str x0, [x2]: tells the host that the loop runs
+	0xd61f00a0, // br x5 (x5 = this address: a loop of indirect branches only)
+	[D_LOAD_PAIR] = 0xa9400c40, // ldp x0, x3, [x2]
+	0x91000400, // add x0, x0, #1
+	0xd4000001, // svc #0
+};
+
+static bool direct_read(void* context, uint64_t address, void* data, size_t size, bool execute)
+{
+	struct direct* direct = context;
+	if (execute) {
+		const uint64_t start = (uintptr_t)direct->code;
+		if (address < start || address - start >= sizeof(direct_code))
+			return false;
+		memcpy(data, (const void*)(uintptr_t)address, size);
+		return true;
+	}
+	atomic_fetch_add(&direct->data_callbacks, 1);
+	return false;
+}
+
+static bool direct_write(void* context, uint64_t address, const void* data, size_t size)
+{
+	(void)address, (void)data, (void)size;
+	atomic_fetch_add(&((struct direct*)context)->data_callbacks, 1);
+	return false;
+}
+
+static enum darling_emu_arm64_exchange direct_exchange(void* context, uint64_t address,
+	void* expected, const void* replacement, size_t size)
+{
+	(void)address, (void)expected, (void)replacement, (void)size;
+	atomic_fetch_add(&((struct direct*)context)->data_callbacks, 1);
+	return DARLING_EMU_ARM64_EXCHANGE_FAULT;
+}
+
+struct direct_run {
+	struct darling_emu_arm64* cpu;
+	struct darling_emu_arm64_state state;
+	struct darling_emu_arm64_exit stop;
+};
+
+static void* run_direct(void* context)
+{
+	struct direct_run* run = context;
+	run->stop = darling_emu_arm64_run(run->cpu, &run->state);
+	return NULL;
+}
+
+static uint64_t direct_pc(const struct direct* direct, unsigned int entry)
+{
+	return (uintptr_t)(direct->code + entry);
+}
+
+static void check_direct_counter(struct direct* direct, struct darling_emu_arm64* cpus[2], enum direct_entry entry)
+{
+	enum { ROUNDS = 100000 };
+	*direct->data = 0;
+	struct direct_run runs[2];
+	pthread_t threads[2];
+	for (int i = 0; i < 2; ++i) {
+		runs[i] = (struct direct_run){.cpu = cpus[i],
+			.state = {.pc = direct_pc(direct, entry), .x = {[2] = (uintptr_t)direct->data, [3] = ROUNDS}}};
+		CHECK(pthread_create(&threads[i], NULL, run_direct, &runs[i]) == 0);
+	}
+	for (int i = 0; i < 2; ++i) {
+		CHECK(pthread_join(threads[i], NULL) == 0);
+		CHECK(runs[i].stop.reason == DARLING_EMU_ARM64_SVC);
+	}
+	CHECK(*direct->data == 2 * ROUNDS);
+}
+
+static void check_direct_faults(struct direct* direct, struct darling_emu_arm64* cpu)
+{
+	const uint64_t closed = (uintptr_t)direct->closed;
+	// Unmapped, protected and non-canonical addresses stop at the instruction,
+	// again after the block was retranslated, and leave the registers alone.
+	const uint64_t addresses[] = {closed, 8, UINT64_C(0x1234800000000000), closed + 64};
+	for (size_t i = 0; i < sizeof(addresses) / sizeof(*addresses); ++i) {
+		struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_LOAD), .x = {5, 6, addresses[i]}};
+		struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+		CHECK(stop.reason == DARLING_EMU_ARM64_READ_FAULT && stop.address == addresses[i]);
+		CHECK(state.pc == direct_pc(direct, D_LOAD) && state.x[2] == addresses[i]);
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_STORE), .x = {5, 6, addresses[i]}};
+		stop = darling_emu_arm64_run(cpu, &state);
+		CHECK(stop.reason == DARLING_EMU_ARM64_WRITE_FAULT && stop.address == addresses[i]);
+		CHECK(state.pc == direct_pc(direct, D_STORE) && state.x[0] == 5);
+	}
+	// A pair load whose first half faults does not run the next instruction.
+	struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_LOAD_PAIR), .x = {5, 6, closed}};
+	CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_READ_FAULT);
+	CHECK(state.pc == direct_pc(direct, D_LOAD_PAIR));
+	CHECK(atomic_load(&direct->data_callbacks) != 0);
+}
+
+static void check_direct_interrupt(struct direct* direct, struct darling_emu_arm64* cpu)
+{
+	*direct->data = 0;
+	struct direct_run run = {.cpu = cpu, .state = {.pc = direct_pc(direct, D_SPIN),
+		.x = {1, 0, (uintptr_t)direct->data, 0, 0, direct_pc(direct, D_SPIN)}}};
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, run_direct, &run) == 0);
+	while (__atomic_load_n(direct->data, __ATOMIC_ACQUIRE) != 1)
+		usleep(100);
+	darling_emu_arm64_interrupt(cpu);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(run.stop.reason == DARLING_EMU_ARM64_INTERRUPTED);
+}
+
+static void check_direct_fork(struct direct* direct, struct darling_emu_arm64_process* process,
+	struct darling_emu_arm64* cpus[2])
+{
+	*direct->data = 0;
+	struct direct_run run = {.cpu = cpus[1], .state = {.pc = direct_pc(direct, D_SPIN),
+		.x = {1, 0, (uintptr_t)direct->data, 0, 0, direct_pc(direct, D_SPIN)}}};
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, run_direct, &run) == 0);
+	while (__atomic_load_n(direct->data, __ATOMIC_ACQUIRE) != 1)
+		usleep(100);
+	darling_emu_arm64_fork_prepare(process);
+	darling_emu_arm64_fork_lock(process);
+	const pid_t child = fork();
+	darling_emu_arm64_fork_finish(cpus[0], child == 0);
+	CHECK(child >= 0);
+	if (child == 0) {
+		// Old translations run, new code is translated, and invalidation works.
+		struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_LOAD_PAIR), .x = {[2] = (uintptr_t)direct->data}};
+		CHECK(darling_emu_arm64_run(cpus[0], &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == 2);
+		darling_emu_arm64_invalidate(process, direct_pc(direct, 0), sizeof(direct_code));
+		state.pc = direct_pc(direct, D_LOAD_PAIR);
+		CHECK(darling_emu_arm64_run(cpus[0], &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == 2);
+		_exit(0);
+	}
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(run.stop.reason == DARLING_EMU_ARM64_INTERRUPTED);
+	int status;
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void test_direct(void)
+{
+	const size_t page = sysconf(_SC_PAGESIZE);
+	char* pages = mmap(NULL, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(pages != MAP_FAILED && mprotect(pages + 2 * page, page, PROT_NONE) == 0);
+	struct direct direct = {
+		.code = (uint32_t*)pages, .data = (uint64_t*)(pages + page), .closed = (uint64_t*)(pages + 2 * page),
+		.tpidrro = 0xfeed,
+	};
+	memcpy(direct.code, direct_code, sizeof(direct_code));
+	const struct darling_emu_arm64_memory memory = {&direct, direct_read, direct_write, direct_exchange, &direct.tpidrro};
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(2, DARLING_EMU_ARM64_MEMORY_DIRECT);
+	CHECK(process);
+	struct darling_emu_arm64* cpus[2] = {
+		darling_emu_arm64_create(process, &memory), darling_emu_arm64_create(process, &memory),
+	};
+	CHECK(cpus[0] && cpus[1]);
+
+	*direct.data = 42;
+	struct darling_emu_arm64_state state = {.pc = direct_pc(&direct, D_LOAD), .x = {[2] = (uintptr_t)direct.data}};
+	CHECK(darling_emu_arm64_run(cpus[0], &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == 42);
+	state.pc = direct_pc(&direct, D_STORE);
+	state.x[0] = 43;
+	CHECK(darling_emu_arm64_run(cpus[0], &state).reason == DARLING_EMU_ARM64_SVC && *direct.data == 43);
+	CHECK(atomic_load(&direct.data_callbacks) == 0);
+
+	// The kernel-owned register follows its word without a new CPU state.
+	state.pc = direct_pc(&direct, D_TPIDRRO);
+	CHECK(darling_emu_arm64_run(cpus[0], &state).reason == DARLING_EMU_ARM64_SVC && state.x[1] == 0xfeed);
+	direct.tpidrro = 0xf00d;
+	state.pc = direct_pc(&direct, D_TPIDRRO);
+	CHECK(darling_emu_arm64_run(cpus[1], &state).reason == DARLING_EMU_ARM64_SVC && state.x[1] == 0xf00d);
+
+	check_direct_counter(&direct, cpus, D_EXCLUSIVE_ADD);
+	check_direct_counter(&direct, cpus, D_ATOMIC_ADD);
+	CHECK(atomic_load(&direct.data_callbacks) == 0);
+	check_direct_faults(&direct, cpus[0]);
+	check_direct_interrupt(&direct, cpus[1]);
+
+	// Both CPUs share the translation, so one invalidation covers both.
+	*direct.data = 7;
+	direct.code[D_LOAD] = 0xd2800120; // mov x0, #9
+	darling_emu_arm64_invalidate(process, direct_pc(&direct, D_LOAD), sizeof(uint32_t));
+	for (int i = 0; i < 2; ++i) {
+		state = (struct darling_emu_arm64_state){.pc = direct_pc(&direct, D_LOAD), .x = {[2] = (uintptr_t)direct.data}};
+		CHECK(darling_emu_arm64_run(cpus[i], &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == 9);
+	}
+	check_direct_fork(&direct, process, cpus);
+
+	darling_emu_arm64_destroy(cpus[0]);
+	darling_emu_arm64_destroy(cpus[1]);
+	darling_emu_arm64_destroy_process(process);
+	CHECK(munmap(pages, 3 * page) == 0);
+}
+
 int main(void)
 {
 	struct memory memory = {
@@ -195,10 +428,10 @@ int main(void)
 			0xd4000001, // svc #0
 		},
 	};
-	const struct darling_emu_arm64_memory callbacks = {&memory, read_memory, write_memory, compare_exchange};
+	const struct darling_emu_arm64_memory callbacks = {&memory, read_memory, write_memory, compare_exchange, NULL};
 	CHECK(darling_emu_arm64_abi_version() == DARLING_EMU_ARM64_ABI_VERSION);
-	CHECK(!darling_emu_arm64_create_process(0));
-	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(2);
+	CHECK(!darling_emu_arm64_create_process(0, DARLING_EMU_ARM64_MEMORY_CALLBACKS));
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(2, DARLING_EMU_ARM64_MEMORY_CALLBACKS);
 	CHECK(process && !darling_emu_arm64_create(process, NULL));
 	struct darling_emu_arm64* cpu = darling_emu_arm64_create(process, &callbacks);
 	struct darling_emu_arm64* second = darling_emu_arm64_create(process, &callbacks);
@@ -314,5 +547,6 @@ int main(void)
 	darling_emu_arm64_destroy(cpu);
 	darling_emu_arm64_destroy(second);
 	darling_emu_arm64_destroy_process(process);
+	test_direct();
 	return 0;
 }

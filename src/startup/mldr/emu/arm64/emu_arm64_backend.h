@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define DARLING_EMU_ARM64_ABI_VERSION 6
+#define DARLING_EMU_ARM64_ABI_VERSION 7
 
 struct darling_emu_arm64;
 struct darling_emu_arm64_process;
@@ -62,19 +62,31 @@ struct darling_emu_arm64_memory {
 	// On mismatch, write the value observed by the compare-exchange to expected.
 	enum darling_emu_arm64_exchange (*compare_exchange)(void* context, uint64_t address,
 		void* expected, const void* replacement, size_t size);
+	// Optional kernel-owned word that TPIDRRO_EL0 reads. It must stay mapped
+	// for the lifetime of the CPU. Without it the register comes from the state.
+	const uint64_t* tpidrro;
+};
+
+enum darling_emu_arm64_memory_mode {
+	// Every data access goes through the callbacks.
+	DARLING_EMU_ARM64_MEMORY_CALLBACKS,
+	// Guest addresses are host addresses. Data accesses go straight to host
+	// memory, whose protection must match the guest's, and an access that
+	// faults is retried through the callbacks. All CPUs share translations.
+	// The backend owns SIGSEGV and SIGBUS: a later handler for them must pass
+	// kernel-generated signals on, and threads running a CPU must not block them.
+	DARLING_EMU_ARM64_MEMORY_DIRECT,
 };
 
 uint32_t darling_emu_arm64_abi_version(void);
 // A process owns the reservation monitor and the list of CPU translation
 // caches. Destroy its CPUs before destroying the process.
-struct darling_emu_arm64_process* darling_emu_arm64_create_process(size_t cpu_limit);
+struct darling_emu_arm64_process* darling_emu_arm64_create_process(size_t cpu_limit,
+	enum darling_emu_arm64_memory_mode mode);
 void darling_emu_arm64_destroy_process(struct darling_emu_arm64_process* process);
 struct darling_emu_arm64* darling_emu_arm64_create(struct darling_emu_arm64_process* process,
 	const struct darling_emu_arm64_memory* memory);
 void darling_emu_arm64_destroy(struct darling_emu_arm64* cpu);
-
-// Update the kernel-owned register from a memory callback of this CPU.
-void darling_emu_arm64_publish_tsd(struct darling_emu_arm64* cpu, uint64_t base);
 
 // Ask the CPU to stop at a guest instruction boundary. This may be called
 // from a host signal handler or another thread while the CPU remains alive.

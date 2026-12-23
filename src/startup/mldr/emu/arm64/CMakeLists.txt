@@ -22,6 +22,11 @@ target_link_options(darling-dynarmic PRIVATE "LINKER:--version-script=${backend_
 set_property(TARGET darling-dynarmic APPEND PROPERTY LINK_DEPENDS "${backend_exports}")
 install(TARGETS darling-dynarmic DESTINATION libexec/darling/lib)
 
+# The static loader links the same backend in; see resolve_backend in emu_arm64.c.
+add_library(darling-dynarmic-linked STATIC darling_dynarmic.cpp)
+target_compile_features(darling-dynarmic-linked PRIVATE cxx_std_20)
+target_link_libraries(darling-dynarmic-linked PRIVATE dynarmic)
+
 add_executable(mldr_dynarmic_test "${CMAKE_SOURCE_DIR}/tests/mldr/dynarmic.c")
 target_include_directories(mldr_dynarmic_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(mldr_dynarmic_test PRIVATE -pthread)
@@ -36,3 +41,11 @@ target_compile_options(mldr_arm64_vm_test PRIVATE -pthread)
 target_link_options(mldr_arm64_vm_test PRIVATE -pthread)
 target_link_libraries(mldr_arm64_vm_test PRIVATE atomic)
 add_test(NAME mldr_arm64_vm COMMAND mldr_arm64_vm_test)
+
+add_executable(mldr_arm64_syscall_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_syscall.c" emu_arm64_syscall.c emu_arm64_vm.c)
+target_include_directories(mldr_arm64_syscall_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(mldr_arm64_syscall_test PRIVATE _GNU_SOURCE)
+target_compile_options(mldr_arm64_syscall_test PRIVATE -pthread)
+target_link_options(mldr_arm64_syscall_test PRIVATE -pthread)
+target_link_libraries(mldr_arm64_syscall_test PRIVATE atomic)
+add_test(NAME mldr_arm64_syscall COMMAND mldr_arm64_syscall_test)

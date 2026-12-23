@@ -11,6 +11,8 @@
 #include <setjmp.h>
 #include <unistd.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
@@ -67,15 +69,31 @@ static uint64_t signal_bit(int signum)
 	return UINT64_C(1) << (signum - 1);
 }
 
+static bool is_memory_fault(int signum)
+{
+	return signum == SIGSEGV || signum == SIGBUS;
+}
+
+// Guest code accesses memory directly, so the host must always deliver memory
+// faults while it runs, whatever the guest blocks.
+static uint64_t running_mask(const struct emu_arm64_signals* thread)
+{
+	return (thread->mask | atomic_load(&thread->captured)) & ~(signal_bit(SIGSEGV) | signal_bit(SIGBUS));
+}
+
 void emu_arm64_signal_adopt(struct emu_arm64_signals* thread)
 {
 	if (thread) {
-		syscall(SYS_rt_sigprocmask, SIG_SETMASK, NULL, &thread->mask, sizeof(thread->mask));
+		uint64_t mask;
+		syscall(SYS_rt_sigprocmask, SIG_SETMASK, NULL, &mask, sizeof(mask));
+		current_signals = thread;
+		if (!emu_arm64_signal_set_mask(thread, mask))
+			abort();
 	} else {
 		const uint64_t all = UINT64_MAX;
 		syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all));
+		current_signals = NULL;
 	}
-	current_signals = thread;
 }
 
 bool emu_arm64_signal_set_mask(struct emu_arm64_signals* thread, uint64_t mask)
@@ -86,7 +104,7 @@ bool emu_arm64_signal_set_mask(struct emu_arm64_signals* thread, uint64_t mask)
 	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, NULL, sizeof(all)) < 0)
 		return false;
 	thread->mask = mask & ~(signal_bit(SIGKILL) | signal_bit(SIGSTOP));
-	const uint64_t host_mask = thread->mask | atomic_load(&thread->captured);
+	const uint64_t host_mask = running_mask(thread);
 	return syscall(SYS_rt_sigprocmask, SIG_SETMASK, &host_mask, NULL, sizeof(host_mask)) == 0;
 }
 
@@ -203,9 +221,26 @@ void emu_arm64_signal_fatal(int signum)
 	_exit(128 + signum);
 }
 
+void emu_arm64_signal_default(int signum)
+{
+	// The host handler for memory faults stays installed, so raising one of
+	// them would only capture it again.
+	if (is_memory_fault(signum))
+		emu_arm64_signal_fatal(signum);
+	raise(signum);
+}
+
+static struct sigaction backend_fault_actions[2];
+
 static void handle_host_signal(int signum, siginfo_t* info, void* context)
 {
 	struct emu_arm64_signals* thread = current_signals;
+	if (thread && info->si_code > 0 && is_memory_fault(signum)) {
+		// The backend turns a fault in translated code into a guest fault. One
+		// anywhere else is an error in the loader, which it reports.
+		backend_fault_actions[signum == SIGBUS].sa_sigaction(signum, info, context);
+		return;
+	}
 	if (!thread || (info->si_code > 0 && (signum == SIGSEGV || signum == SIGBUS ||
 		signum == SIGILL || signum == SIGTRAP || signum == SIGFPE)))
 		emu_arm64_signal_fatal(signum);
@@ -215,11 +250,39 @@ static void handle_host_signal(int signum, siginfo_t* info, void* context)
 	// without allocating memory in the signal handler.
 	memcpy(&thread->pending[signum - 1], info, sizeof(*info));
 	atomic_fetch_or(&thread->captured, signal_bit(signum));
-	sigaddset(&((ucontext_t*)context)->uc_sigmask, signum);
+	if (!is_memory_fault(signum))
+		sigaddset(&((ucontext_t*)context)->uc_sigmask, signum);
 	thread->interrupt(thread->cpu);
 	sigjmp_buf* boundary = atomic_load(&exec_boundary);
 	if (boundary)
 		siglongjmp(*boundary, 1);
+}
+
+void emu_arm64_signal_init(void)
+{
+	const int faults[] = {SIGSEGV, SIGBUS};
+	for (size_t i = 0; i < sizeof(faults) / sizeof(*faults); ++i) {
+		struct sigaction action;
+		sigaction(faults[i], NULL, &backend_fault_actions[i]);
+		if (!(backend_fault_actions[i].sa_flags & SA_SIGINFO)) {
+			fputs("mldr: the ARM64 backend does not handle memory faults\n", stderr);
+			_exit(1);
+		}
+		action = backend_fault_actions[i];
+		action.sa_sigaction = handle_host_signal;
+		sigfillset(&action.sa_mask);
+		sigaction(faults[i], &action, NULL);
+	}
+}
+
+// Changes only what the guest sees for the signals whose host handler stays.
+static void change_action(int signum, const struct emu_arm64_sigaction* next, struct emu_arm64_sigaction* old)
+{
+	pthread_mutex_lock(&actions_lock);
+	*old = actions[signum];
+	if (next)
+		actions[signum] = *next;
+	pthread_mutex_unlock(&actions_lock);
 }
 
 long emu_arm64_signal_action(struct emu_arm64_vm* vm, int signum, uintptr_t new_action,
@@ -231,6 +294,11 @@ long emu_arm64_signal_action(struct emu_arm64_vm* vm, int signum, uintptr_t new_
 	struct emu_arm64_sigaction next;
 	if (new_action && !emu_arm64_vm_read(vm, new_action, &next, sizeof(next), false))
 		return -EFAULT;
+	if (is_memory_fault(signum)) {
+		struct emu_arm64_sigaction previous;
+		change_action(signum, new_action ? &next : NULL, &previous);
+		return !old_action || emu_arm64_vm_write(vm, old_action, &previous, sizeof(previous)) ? 0 : -EFAULT;
+	}
 	pthread_mutex_lock(&actions_lock);
 	struct emu_arm64_sigaction old = actions[signum];
 	struct sigaction host_previous;
@@ -265,7 +333,8 @@ bool emu_arm64_signal_get_action(int signum, struct emu_arm64_sigaction* action)
 	pthread_mutex_lock(&actions_lock);
 	*action = actions[signum];
 	if (action->handler > 1 && (action->flags & SA_RESETHAND)) {
-		reset_host_signal(signum);
+		if (!is_memory_fault(signum))
+			reset_host_signal(signum);
 		actions[signum] = (struct emu_arm64_sigaction){0};
 	}
 	pthread_mutex_unlock(&actions_lock);
@@ -323,7 +392,7 @@ long emu_arm64_signal_suspend(struct emu_arm64_vm* vm, struct emu_arm64_signals*
 			if (emu_arm64_signal_get_action(info->si_signo, action))
 				return 0;
 			if (!action->handler)
-				raise(info->si_signo);
+				emu_arm64_signal_default(info->si_signo);
 		}
 
 		const uint64_t host_mask = thread->mask | atomic_load(&thread->captured);

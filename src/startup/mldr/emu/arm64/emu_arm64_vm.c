@@ -276,7 +276,8 @@ static void* map_anonymous_locked(struct emu_arm64_vm* vm, uintptr_t hint, size_
 static long map_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot, int flags, int fd, off_t offset)
 {
 	const int fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE);
-	const int allowed = MAP_TYPE | MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK;
+	const int allowed = MAP_TYPE | MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK |
+		MAP_POPULATE | MAP_NONBLOCK | MAP_LOCKED;
 	if (!valid_prot(prot) || (flags & ~allowed) || !page_span(fixed ? addr : 0, &size))
 		return -EINVAL;
 	if (!reserve_regions(vm))
@@ -345,9 +346,74 @@ static long advise_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, 
 		struct emu_arm64_region* region = &vm->regions[i];
 		if (madvise((void*)region->start, region->end - region->start, advice) < 0)
 			return -errno;
-		region->dontfork = advice == MADV_DONTFORK;
+		if (advice == MADV_DONTFORK || advice == MADV_DOFORK)
+			region->dontfork = advice == MADV_DONTFORK;
 	}
+	if (advice == MADV_DONTNEED || advice == MADV_FREE || advice == MADV_REMOVE)
+		invalidate(vm, addr, size);
 	return 0;
+}
+
+// Finds a place for a moved mapping: the caller's address, which must be all
+// guest memory or all free, or a new one in the guest range.
+static long reserve_remap_target(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, bool fixed)
+{
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+	void* target;
+	if (!fixed)
+		target = map_anonymous_locked(vm, 0, size, PROT_NONE, flags, -1, 0);
+	else if (access_locked(vm, addr, size, PROT_NONE))
+		return (long)addr;
+	else
+		target = map_exact(addr, size, PROT_NONE, flags | MAP_FIXED_NOREPLACE, -1, 0);
+	return target == MAP_FAILED ? -errno : (long)target;
+}
+
+static long remap_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size, size_t new_size,
+	int flags, uintptr_t new_addr)
+{
+	const bool fixed = flags & MREMAP_FIXED;
+	const bool keeps_old = !old_size || (flags & MREMAP_DONTUNMAP);
+	size_t old_span = old_size ? old_size : 1;
+	if ((flags & ~(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP)) || !page_span(addr, &old_span) ||
+		!page_span(fixed ? new_addr : 0, &new_size) || ((fixed || keeps_old) && !(flags & MREMAP_MAYMOVE)))
+		return -EINVAL;
+	if (fixed && addr < new_addr + new_size && new_addr < addr + old_span)
+		return -EINVAL;
+	if (!access_locked(vm, addr, old_span, PROT_NONE))
+		return -EFAULT;
+	const int prot = vm->regions[first_overlap(vm, addr)].prot;
+	// Removing the old range and placing the new one can each split a region.
+	if (!reserve_regions(vm))
+		return -ENOMEM;
+
+	const bool moves = fixed || keeps_old || ((flags & MREMAP_MAYMOVE) && new_size > old_span);
+	long target = (long)addr;
+	if (moves) {
+		target = reserve_remap_target(vm, new_addr, new_size, fixed);
+		if (target < 0)
+			return target;
+		cancel_waiters(vm, (uintptr_t)target, new_size);
+	}
+	cancel_waiters(vm, addr, old_span);
+	void* mapped = moves
+		? mremap((void*)addr, old_size, new_size, flags | MREMAP_MAYMOVE | MREMAP_FIXED, (void*)target)
+		: mremap((void*)addr, old_size, new_size, 0);
+	if (mapped == MAP_FAILED) {
+		const long error = -errno;
+		if (moves && !access_locked(vm, (uintptr_t)target, new_size, PROT_NONE))
+			munmap((void*)target, new_size);
+		return error;
+	}
+	if (!keeps_old) {
+		replace(vm, addr, addr + old_span, PROT_NONE, false);
+		invalidate(vm, addr, old_span);
+	}
+	if (!reserve_regions(vm))
+		abort(); // the mapping moved and can no longer be described
+	replace(vm, (uintptr_t)mapped, (uintptr_t)mapped + new_size, prot, true);
+	invalidate(vm, (uintptr_t)mapped, new_size);
+	return (long)mapped;
 }
 
 static long unmap_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size)
@@ -605,10 +671,33 @@ long emu_arm64_vm_protect(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, 
 
 long emu_arm64_vm_advise(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int advice)
 {
-	if (advice != MADV_DONTFORK && advice != MADV_DOFORK)
-		return -ENOSYS;
+	switch (advice) {
+	case MADV_NORMAL:
+	case MADV_RANDOM:
+	case MADV_SEQUENTIAL:
+	case MADV_WILLNEED:
+	case MADV_DONTNEED:
+	case MADV_FREE:
+	case MADV_REMOVE:
+	case MADV_DONTFORK:
+	case MADV_DOFORK:
+	case MADV_POPULATE_READ:
+	case MADV_POPULATE_WRITE:
+		break;
+	default:
+		return -EINVAL;
+	}
 	lock_vm(vm, true);
 	const long result = advise_locked(vm, addr, size, advice);
+	unlock_vm(vm);
+	return result;
+}
+
+long emu_arm64_vm_remap(struct emu_arm64_vm* vm, uintptr_t addr, size_t old_size, size_t new_size,
+	int flags, uintptr_t new_addr)
+{
+	lock_vm(vm, true);
+	const long result = remap_locked(vm, addr, old_size, new_size, flags, new_addr);
 	unlock_vm(vm);
 	return result;
 }
