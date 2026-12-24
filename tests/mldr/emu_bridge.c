@@ -888,7 +888,7 @@ static void test_held_until_syscall_return(uint64_t guest_handler, uint64_t save
 	struct emu_x86_64_state st = guest_syscall_state(39 /* getpid */, 0, 0, 0);
 	const struct emu_signal_request* req = st.signal_request;
 	check(req && req->sig == SIGUSR1 && req->action.handler == guest_handler && req->old_mask == EMU_SIGBIT(SIGWINCH)
-		&& !req->restart_syscall && (long)st.rax == getpid(), "the handler runs as the next syscall returns, after its result");
+		&& req->restart_syscall && (long)st.rax == -EINTR, "the handler runs before the next syscall, which is made after it");
 	check(guest_blocked() == (EMU_SIGBIT(SIGWINCH) | EMU_SIGBIT(SIGUSR2) | EMU_SIGBIT(SIGUSR1)),
 		"and with the blocked set Linux gives it");
 	st = guest_syscall_state(39, 0, 0, 0);
@@ -1053,6 +1053,61 @@ static struct emu_x86_64_state guest_syscall_state6(uint64_t nr, uint64_t a1, ui
 	st.r9 = a6;
 	emu_linux_syscall_dispatch(&st);
 	return st;
+}
+
+static void* interrupt_soon(void* arg)
+{
+	struct interrupter* it = arg;
+	for (volatile int i = rand() % 20000; i > 0; i--)
+		;
+	syscall(SYS_tgkill, getpid(), it->tid, it->sig);
+	return NULL;
+}
+
+// A signal can land in the host code that leads to a guest syscall's kernel entry. The syscall must not sleep on
+// it then: nothing would wake it, and the handler may be what the guest waits for.
+static void test_signal_before_a_wait(uint64_t guest_handler, uint64_t saved_mask)
+{
+	struct timespec second = { 1, 0 };
+	guest_sigaction(SIGUSR1, guest_handler, 0, 0, NULL);
+	set_guest_mask_to(0);
+	g_fake_preempt_answer = EMU_SIGNAL_AT_SYSCALL_RETURN;
+	raise_on_this_thread(SIGUSR1);
+	struct emu_x86_64_state st = guest_syscall_state6(271 /* ppoll */, 0, 0, (uint64_t)(uintptr_t)&second, 0, 0, 0);
+	check((long)st.rax == -EINTR && st.signal_request && st.signal_request->sig == SIGUSR1 && st.signal_request->restart_syscall,
+		"a signal taken before a wait starts keeps it from sleeping, and the wait is made after the handler");
+	set_guest_mask_to(0);
+	struct timespec none = { 0, 0 };
+	st = guest_syscall_state6(271, 0, 0, (uint64_t)(uintptr_t)&none, 0, 0, 0);
+	check((long)st.rax == 0 && !st.signal_request, "once");
+
+	guest_sigaction(SIGTRAP, guest_handler, 0, 0, NULL);
+	set_guest_mask_to(EMU_SIGBIT(SIGTRAP));
+	raise_on_this_thread(SIGTRAP);
+	st = guest_syscall_state6(271, 0, 0, (uint64_t)(uintptr_t)&none, 0, 0, 0);
+	check((long)st.rax == 0 && !st.signal_request, "a signal the guest blocks does not end the wait");
+	g_fake_preempt_answer = EMU_SIGNAL_CONSUMED;
+	uint64_t trap = EMU_SIGBIT(SIGTRAP);
+	siginfo_t info;
+	guest_syscall_state6(128, (uint64_t)(uintptr_t)&trap, (uint64_t)(uintptr_t)&info, (uint64_t)(uintptr_t)&none, 8, 0, 0);
+	guest_sigaction(SIGTRAP, 0, 0, 0, NULL);
+	g_fake_preempt_answer = EMU_SIGNAL_AT_SYSCALL_RETURN;
+
+	int slept = 0;
+	for (int i = 0; i < 400 && slept < 3; i++) {
+		set_guest_mask_to(0);
+		second = (struct timespec){ 1, 0 };
+		struct interrupter it = { gettid(), SIGUSR1 };
+		pthread_t t;
+		pthread_create(&t, NULL, interrupt_soon, &it);
+		st = guest_syscall_state6(271, 0, 0, (uint64_t)(uintptr_t)&second, 0, 0, 0);
+		slept += (long)st.rax != -EINTR || !st.signal_request;
+		pthread_join(t, NULL);
+	}
+	check(slept == 0, "whenever the signal comes, the wait ends");
+	guest_sigaction(SIGUSR1, 0, 0, 0, NULL);
+	g_fake_preempt_answer = EMU_SIGNAL_FOR_GUEST;
+	set_guest_mask_to(saved_mask);
 }
 
 // The signal a wait with a temporary blocked set let in runs its handler before the wait returns EINTR, with
@@ -1569,6 +1624,7 @@ static void test_guest_signal_delivery(void)
 	test_signal_masks(guest_handler, saved_mask);
 	test_held_until_syscall_return(guest_handler, saved_mask);
 	test_syscall_restart(guest_handler, saved_mask);
+	test_signal_before_a_wait(guest_handler, saved_mask);
 	test_guest_syscall_entry(guest_handler, saved_mask);
 	test_kept_signals(guest_handler, saved_mask);
 	test_masked_waits(guest_handler, saved_mask);

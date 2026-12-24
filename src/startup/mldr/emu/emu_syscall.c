@@ -115,7 +115,11 @@ static long raw_host_syscall(long nr, long a1, long a2, long a3, long a4, long a
 // The host syscall that carries out a guest syscall enters the kernel at emu_guest_svc_insn, and only that
 // one: a host handler can tell that the thread is at the kernel entry of the guest's own syscall
 // (hold_for_syscall_return), not of a helper syscall mldr makes around it.
-long emu_guest_svc(long a1, long a2, long a3, long a4, long a5, long a6, long nr);
+// A signal that came in the host code before the entry is only kept for the syscall's return, and must not be slept on:
+// the entry starts with a look at `*signal_kept` and returns GUEST_SYSCALL_NOT_MADE if it is set. One that comes
+// after the look finds the thread at the entry.
+#define GUEST_SYSCALL_NOT_MADE (-512)
+long emu_guest_svc(long a1, long a2, long a3, long a4, long a5, long a6, long nr, const int* signal_kept);
 __asm__(
 	".text\n"
 	".p2align 2\n"
@@ -124,10 +128,14 @@ __asm__(
 	".type emu_guest_svc, %function\n"
 	"emu_guest_svc:\n"
 	"	mov x8, x6\n"
+	"	ldr w9, [x7]\n"
+	"	cbnz w9, 1f\n"
 	".globl emu_guest_svc_insn\n"
 	".hidden emu_guest_svc_insn\n"
 	"emu_guest_svc_insn:\n"
 	"	svc #0\n"
+	"	ret\n"
+	"1:	mov x0, #-512\n" // GUEST_SYSCALL_NOT_MADE
 	"	ret\n"
 	".size emu_guest_svc, .-emu_guest_svc\n");
 
@@ -165,8 +173,9 @@ __asm__(
 	".size emu_guest_exec_svc, .-emu_guest_exec_svc\n");
 #elif defined(__x86_64__)
 // The same entries on x86_64 hosts, which run 32-bit guests of another architecture (ppc) through this layer.
-// The syscall number is the seventh argument, on the stack; `syscall` takes the fourth argument in %r10.
-long emu_guest_svc(long a1, long a2, long a3, long a4, long a5, long a6, long nr);
+// The syscall number and `signal_kept` are on the stack; `syscall` takes the fourth argument in %r10.
+#define GUEST_SYSCALL_NOT_MADE (-512)
+long emu_guest_svc(long a1, long a2, long a3, long a4, long a5, long a6, long nr, const int* signal_kept);
 __asm__(
 	".text\n"
 	".p2align 4\n"
@@ -176,10 +185,15 @@ __asm__(
 	"emu_guest_svc:\n"
 	"	movq 8(%rsp), %rax\n"
 	"	movq %rcx, %r10\n"
+	"	movq 16(%rsp), %r11\n"
+	"	cmpl $0, (%r11)\n"
+	"	jne 1f\n"
 	".globl emu_guest_svc_insn\n"
 	".hidden emu_guest_svc_insn\n"
 	"emu_guest_svc_insn:\n"
 	"	syscall\n"
+	"	ret\n"
+	"1:	movq $-512, %rax\n" // GUEST_SYSCALL_NOT_MADE
 	"	ret\n"
 	".size emu_guest_svc, .-emu_guest_svc\n");
 
@@ -216,10 +230,20 @@ __asm__(
 	".size emu_guest_exec_svc, .-emu_guest_exec_svc\n");
 #endif
 
+// A signal the guest can take waits for this thread's syscall to return (hold_for_syscall_return).
+static __thread int t_signal_kept;
+// A signal turned the guest's syscall into EINTR at its kernel entry; the syscall is to be made again.
+static __thread bool t_restart_syscall;
+
 static long guest_host_syscall(long nr, long a1, long a2, long a3, long a4, long a5, long a6)
 {
 #if defined(__aarch64__) || defined(__x86_64__)
-	return emu_guest_svc(a1, a2, a3, a4, a5, a6, nr);
+	long ret = emu_guest_svc(a1, a2, a3, a4, a5, a6, nr, &t_signal_kept);
+	if (ret == GUEST_SYSCALL_NOT_MADE) {
+		t_restart_syscall = true;
+		return -EINTR;
+	}
+	return ret;
 #else
 	return raw_host_syscall(nr, a1, a2, a3, a4, a5, a6);
 #endif
@@ -629,8 +653,6 @@ static __thread struct emu_signal_request t_request;
 static __thread struct emu_signal_request* t_more_requests;
 static pthread_key_t g_more_requests_key;
 static pthread_once_t g_more_requests_once = PTHREAD_ONCE_INIT;
-// A signal turned the guest's syscall into EINTR at its kernel entry; the syscall is to be made again.
-static __thread bool t_restart_syscall;
 // A signal ended a wait with a temporary blocked set (rt_sigsuspend, pselect6, ppoll, epoll_pwait): as on
 // Linux, its handler runs with that set, and the caller's comes back when the handler returns.
 static __thread bool t_wait_interrupted;
@@ -791,7 +813,7 @@ extern const char emu_guest_exec_insn[];
 // Where a guest syscall interrupted at its kernel entry returns EINTR from, or null when `pc` is not there.
 static const char* guest_syscall_entry_return(const void* pc)
 {
-	if (pc == (const void*)emu_guest_svc || pc == (const void*)emu_guest_svc_insn)
+	if ((const char*)pc >= (const char*)emu_guest_svc && (const char*)pc <= emu_guest_svc_insn)
 		return emu_guest_svc_insn + HOST_SYSCALL_INSN_SIZE;
 	if ((const char*)pc >= emu_guest_exec_entry && (const char*)pc <= emu_guest_exec_insn)
 		return emu_guest_exec_insn + HOST_SYSCALL_INSN_SIZE;
@@ -825,6 +847,7 @@ static void hold_for_syscall_return(int sig, siginfo_t* info, void* ucontext)
 	pend_signal(sig, info);
 	if (mask & EMU_SIGBIT(sig))
 		return; // a JIT signal the guest blocks: it waits for the guest to unblock it
+	__atomic_store_n(&t_signal_kept, 1, __ATOMIC_RELAXED); // should the thread be on its way to the entry
 #if defined(__aarch64__)
 	ucontext_t* uc = ucontext;
 	const char* entry_return = guest_syscall_entry_return((const void*)(uintptr_t)uc->uc_mcontext.pc);
@@ -892,6 +915,7 @@ static int take_kept_signal(uint64_t set, siginfo_t* info)
 void emu_signals_after_fork_child(void)
 {
 	__atomic_store_n(&t_pending, 0, __ATOMIC_RELAXED);
+	t_signal_kept = 0;
 	t_restart_syscall = false;
 }
 
@@ -942,6 +966,8 @@ static bool take_pending_signal_into(const struct emu_signal_request** out_req)
 {
 	bool waited = t_wait_interrupted;
 	t_wait_interrupted = false;
+	__atomic_store_n(&t_signal_kept, 0, __ATOMIC_RELAXED); // before the look at what is kept
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
 	// The common case costs no syscall.
 	if (!__atomic_load_n(&t_pending, __ATOMIC_RELAXED))
 		return false;
