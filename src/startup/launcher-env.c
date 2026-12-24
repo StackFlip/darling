@@ -83,7 +83,6 @@ static const char* const serverEnvAllowlist[] = {
 	"XSIM_IOKIT_POWER_BRIDGE",
 	"XSIM_FRAME_TRACE",
 	"XSIM_DSERVER_CALL_STATS",
-	"DSERVER_WORKER_SPIN",
 	// The Vulkan loader's choice of GPU drivers, as the user made it for the
 	// host session (for example a driver that is not installed system-wide).
 	// Like the display variables, they name manifest files that the host Vulkan

@@ -271,7 +271,6 @@ static void test_xsim_restricted(void)
 		"XSIM_IOKIT_POWER_BRIDGE=/run/xsim/power.sock",
 		"XSIM_FRAME_TRACE=1",
 		"XSIM_DSERVER_CALL_STATS=/var/lib/xsim/session/logs/dserver-call-stats.txt",
-		"DSERVER_WORKER_SPIN=10",
 		"XSIM_UNRELATED=1",
 		"LD_PRELOAD=/home/user/preload.so",
 		"LD_LIBRARY_PATH=/home/user/lib",
@@ -294,8 +293,7 @@ static void test_xsim_restricted(void)
 	CHECK(indexOf(env, "XSIM_IOKIT_POWER_BRIDGE=/run/xsim/power.sock") == 8);
 	CHECK(indexOf(env, "XSIM_FRAME_TRACE=1") == 9);
 	CHECK(indexOf(env, "XSIM_DSERVER_CALL_STATS=/var/lib/xsim/session/logs/dserver-call-stats.txt") == 10);
-	CHECK(indexOf(env, "DSERVER_WORKER_SPIN=10") == 11);
-	CHECK(countOf(env) == 12);
+	CHECK(countOf(env) == 11);
 	CHECK(!hasName(env, "XSIM_UNRELATED"));
 	CHECK(!hasName(env, "LD_PRELOAD"));
 	CHECK(!hasName(env, "LD_LIBRARY_PATH"));
