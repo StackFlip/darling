@@ -193,6 +193,11 @@ static void test_fork_unlock_hook(bool is_child)
 	strcat(g_fork_seq, is_child ? "unlock(child);" : "unlock(parent);");
 }
 
+static int mock_memory_written(const void* address, size_t length)
+{
+	return address == (const void*)0x5000UL && length == 0x3000;
+}
+
 static int mock_native_fork(void)
 {
 	strcat(g_fork_seq, "fork;");
@@ -259,6 +264,7 @@ static void test_elfcalls_trampolines(void)
 	host_calls.native_fork = mock_native_fork;
 	host_calls.inherited_nofile_limit = mock_inherited_nofile_limit;
 	host_calls.postfork_child = mock_postfork_child;
+	host_calls.memory_written = mock_memory_written;
 
 	struct elf_calls* tramp = emu_elfcalls_get_trampoline_table(&host_calls);
 	void** slots = (void**)tramp;
@@ -375,6 +381,12 @@ static void test_elfcalls_trampolines(void)
 	st.rax = DARLING_EMU_ELFCALL_SYSCALL_BASE + DARLING_ELFCALL_INDEX(postfork_child);
 	check(emu_linux_syscall_dispatch(&st) == 0 && g_postfork_child_calls == 1,
 		"postfork_child dispatches");
+
+	memset(&st, 0, sizeof(st));
+	st.rax = DARLING_EMU_ELFCALL_SYSCALL_BASE + DARLING_ELFCALL_INDEX(memory_written);
+	st.rdi = 0x5000;
+	st.rsi = 0x3000;
+	check(emu_linux_syscall_dispatch(&st) == 1 && st.rax == 1, "memory_written dispatches with its arguments");
 
 	// Task 0.1: darling_thread_terminate deferral
 	check(!emu_elfcalls_has_pending_terminate(), "no pending terminate initially");
