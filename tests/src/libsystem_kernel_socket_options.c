@@ -9,6 +9,8 @@
  *    destination address) and an IP_RECVIF message (a struct sockaddr_dl carrying the interface index).
  *  - IP_RECVDSTADDR (7) sits before IP_RETOPTS (8) and the multicast options (9..13), which take their own values.
  *  - IP_MULTICAST_IFINDEX and the MCAST_* group options of <netinet/in.h> are accepted.
+ *  - SO_NREAD is the number of bytes that wait to be read: all of a stream, or the first datagram. SO_NWRITE is the
+ *    number that wait to be sent. Setting them is EINVAL (bsd/kern/uipc_socket.c).
  * Before the change the traffic class and RECV_ANYIF options were EINVAL and every IP option from IP_RETOPTS on was
  * mapped one Linux option too low.
  */
@@ -32,6 +34,13 @@
 #define SO_RECV_ANYIF 0x1104
 #endif
 
+#ifndef SO_NREAD
+#define SO_NREAD 0x1020
+#endif
+#ifndef SO_NWRITE
+#define SO_NWRITE 0x1024
+#endif
+
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL line %d: %s (errno %d)\n", __LINE__, #cond, errno); failures++; } } while (0)
 
@@ -49,8 +58,72 @@ static int setint(int s, int level, int name, int v)
 	return setsockopt(s, level, name, &v, sizeof v);
 }
 
+static void waiting_bytes(void)
+{
+	char data[64];
+	int pair[2], pipes[2], v = 7;
+	socklen_t len;
+
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+	CHECK(getint(pair[0], SOL_SOCKET, SO_NREAD) == 0);
+	CHECK(write(pair[1], "hello", 5) == 5 && write(pair[1], "you", 3) == 3);
+	CHECK(getint(pair[0], SOL_SOCKET, SO_NREAD) == 8);
+	CHECK(read(pair[0], data, 6) == 6);
+	CHECK(getint(pair[0], SOL_SOCKET, SO_NREAD) == 2);
+	// a shorter buffer gets the leading bytes, and a longer one the length of an int
+	memset(data, 0x55, sizeof data);
+	len = 1;
+	CHECK(getsockopt(pair[0], SOL_SOCKET, SO_NREAD, data, &len) == 0 && len == 1 && data[0] == 2 && data[1] == 0x55);
+	len = sizeof data;
+	CHECK(getsockopt(pair[0], SOL_SOCKET, SO_NREAD, data, &len) == 0 && len == sizeof(int) && data[4] == 0x55);
+	CHECK(setint(pair[0], SOL_SOCKET, SO_NREAD, 1) == -1 && errno == EINVAL);
+	close(pair[1]);
+	CHECK(getint(pair[0], SOL_SOCKET, SO_NREAD) == 2);
+	close(pair[0]);
+
+	CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0);
+	CHECK(write(pair[1], "hello", 5) == 5 && write(pair[1], "you", 3) == 3);
+	CHECK(getint(pair[0], SOL_SOCKET, SO_NREAD) == 5);
+	close(pair[0]);
+	close(pair[1]);
+
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof a);
+	a.sin_len = sizeof a;
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(listener, (struct sockaddr*) &a, sizeof a) == 0 && listen(listener, 1) == 0);
+	CHECK(getint(listener, SOL_SOCKET, SO_NREAD) == 0);
+	CHECK(getint(listener, SOL_SOCKET, SO_NWRITE) == 0);
+	len = sizeof a;
+	CHECK(getsockname(listener, (struct sockaddr*) &a, &len) == 0);
+	int client = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(getint(client, SOL_SOCKET, SO_NREAD) == 0);
+	CHECK(connect(client, (struct sockaddr*) &a, sizeof a) == 0);
+	int server = accept(listener, NULL, NULL);
+	CHECK(write(client, data, 40) == 40);
+	usleep(50000);
+	CHECK(getint(server, SOL_SOCKET, SO_NREAD) == 40);
+	CHECK(getint(client, SOL_SOCKET, SO_NWRITE) == 0);
+	close(client);
+	usleep(50000);
+	CHECK(getint(server, SOL_SOCKET, SO_NREAD) == 40); // the end of the stream is not a byte
+	close(server);
+	close(listener);
+
+	CHECK(pipe(pipes) == 0 && write(pipes[1], "x", 1) == 1);
+	len = sizeof v;
+	CHECK(getsockopt(pipes[0], SOL_SOCKET, SO_NREAD, &v, &len) == -1 && errno == ENOTSOCK && v == 7);
+	close(pipes[0]);
+	close(pipes[1]);
+	CHECK(getsockopt(pipes[0], SOL_SOCKET, SO_NREAD, &v, &len) == -1 && errno == EBADF);
+}
+
 int main(void)
 {
+	waiting_bytes();
+
 	int s = socket(AF_INET, SOCK_DGRAM, 0);
 	CHECK(s >= 0);
 
