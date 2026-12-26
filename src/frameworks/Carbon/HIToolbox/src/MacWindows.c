@@ -55,6 +55,7 @@
 #include <CarbonCore/Files.h>
 #include <CarbonCore/MacMemory.h>
 #include <LaunchServices/IconsCore.h>
+#include <LaunchServices/LaunchServices.h>
 #include <mach/mach.h>
 #include <notify.h>
 #include <math.h>
@@ -68,15 +69,19 @@
 // The QuickDraw SPI for the ports of the windows (QDPorts.c)
 extern void QDPortSetGlobalOrigin(CGrafPtr port, short h, short v);
 extern OSStatus _QDResizePort(CGrafPtr port, short width, short height);
+extern void _QDPortClearRectToWhite(CGrafPtr port, const Rect* part);
 extern OSStatus _QDPortInitInStorage(void* storage, size_t size, const Rect* bounds, CGrafPtr* port);
 extern void _QDPortFinishInStorage(CGrafPtr port);
 extern size_t _QDPortStorageSize(void);
 extern PixMapHandle _QDPortPixMap(CGrafPtr port);
+extern QDErr _QDNewSystemGWorld(GWorldPtr* offscreenGWorld, short PixelDepth, const Rect* boundsRect);
 extern Ptr _QDPortOriginPixels(CGrafPtr port);
 extern void _QDPortUsePixels(CGrafPtr port, PixMapHandle pixels);
 extern Boolean _QDFlushDirtyPorts(void);
 // What the windows show changed: QuickDraw composes the screen's memory of a classic program again from them (QDDrawing.c)
 extern void _QDWindowPortsShownChanged(void);
+// ... and before that change, what the program wrote into the screen goes into the windows that show it now
+extern void _QDWindowPortsTakeScreenWrites(void);
 
 // The room that the window's record has for its port (the port record is what QuickDraw says it needs, which
 // _QDPortInitInStorage checks), and where the WindowRecord fields are in it
@@ -107,8 +112,10 @@ struct ClassicWindowFields
 #pragma pack(pop)
 _Static_assert(sizeof(struct ClassicWindowFields) == 48, "a CWindowRecord has 48 bytes after its CGrafPort");
 #define windowsShownChanged() _QDWindowPortsShownChanged()
+#define takeScreenWrites() _QDWindowPortsTakeScreenWrites()
 #else
 #define windowsShownChanged() ((void) 0)
+#define takeScreenWrites() ((void) 0)
 #endif
 
 #define kWindowMagic 0x57494e44 // 'WIND'
@@ -159,6 +166,7 @@ struct OpaqueWindowPtr
 	bool zoomedOut;          // ZoomWindow() put the window in its standard state, and it was not resized since
 	bool hasStandardState;   // SetWindowStandardState() gave the standard state of the window
 	Rect standardState;      // the content area of that standard state, in global coordinates
+	bool covered;            // under the window that covers the displays (g_displayCover): shown, but not on the host's screen
 	bool floatingHidden;     // HideFloatingWindows() took this floating window off the screen (appHidden is set with it)
 	Rect appContent;         // the content area that the program (or this framework) put the window in last; what the
 	                         // content area differs from it by, the window system changed: the user moved the window
@@ -234,6 +242,8 @@ static struct OpaqueWindowPtr* g_windows;     // front to back
 static struct OpaqueWindowPtr* g_activeWindow;
 static struct OpaqueWindowPtr* g_mouseGrab;   // the window that got the mouse down, until the button is up
 static bool g_eventProcRegistered;
+// Whether the mouse event that is being dispatched is one that WaitNextEvent() is about to hand out
+static __thread bool g_eventManagerMouse;
 static struct OpaqueWindowPtr* g_appModalWindow; // the window that is application modal, NULL for none
 static WindowRef g_userFocusWindow; // set by SetUserFocusWindow, NULL for kUserFocusAuto
 static CGSWindowID g_keyWindow;     // the window of the process that has the keyboard focus, 0 for none
@@ -250,6 +260,7 @@ static void freeProxy(WindowRef window);
 #ifndef __LP64__
 static bool classicWindowOfProc(short procID, WindowClass* cls, WindowAttributes* attributes);
 #endif
+static WindowRef g_displayCover;    // see _HIWindowSetCoversDisplays, NULL for none
 static WindowRef g_classicAnchor;   // the window of a classic program that the program's other windows belong to
 static UInt32 g_shownCounter;
 
@@ -760,6 +771,13 @@ static void setActive(WindowRef window, bool active)
 		postWindowEvent(window, active ? kEventWindowActivated : kEventWindowDeactivated);
 		return;
 	}
+	// QUIRK: WaitNextEvent() also reports the activation of a Carbon window that has no standard handler; the
+	// window's handlers get their events as any window's do. Not documented. Evidence: black-box observation on
+	// Mac OS X 10.14.4 i386 (tier 2): activateEvt for CreateNewWindow() windows without the standard handler,
+	// with and without compositing and window handlers.
+	// Test: tests/src/carbon_window_event_manager_input.c
+	if (!(window->attributes & kWindowStandardHandlerAttribute))
+		_HIPostActivateRecord(window, active);
 #endif
 	// QUIRK: kEventWindowActivated and kEventWindowDeactivated are followed by kEventWindowHandleActivate
 	// and kEventWindowHandleDeactivate for the window. Not documented in this order. Evidence: black-box
@@ -826,6 +844,61 @@ static void activateWindow(WindowRef window)
 
 #pragma mark CoreGraphics events
 
+#ifndef __LP64__
+// The part of the port's rectangle that has pixels (in the port's coordinates): all of it for a port with pixels of its own, the part
+// that is on the display for a window port that has the display's memory laid out for it (see the QD ports). Empty for none.
+static Rect portPixelsRect(CGrafPtr port)
+{
+	PixMapHandle pixMap = _QDPortPixMap(port);
+	Rect bounds, shown;
+
+	GetPortBounds(port, &bounds);
+	if (!pixMap || !*pixMap || !SectRect(&bounds, &(*pixMap)->bounds, &shown))
+		SetRect(&shown, 0, 0, 0, 0);
+	return shown;
+}
+
+// After the window moved or changed size: the part of its content that has pixels now and had none before (a window that comes onto
+// the screen from beyond its edge; the Window Manager of the classic Mac OS gives a window no pixels of its own) is erased, white as the
+// content of a new window, and goes into the update region, so that the program draws it (Inside Macintosh: Macintosh Toolbox Essentials,
+// Window Manager, "MoveWindow" and "How a Window Is Drawn").
+static void contentGainedPixels(WindowRef window, const Rect* before)
+{
+	Rect after = portPixelsRect(window->port), overlap;
+
+	if (EmptyRect(&after))
+		return;
+	if (!SectRect(&after, before, &overlap))
+		overlap = (Rect) { after.top, after.left, after.top, after.left };
+
+	// what after has outside overlap: the bands above and below it, and those to its left and right
+	const Rect parts[4] = {
+		{ after.top, after.left, overlap.top, after.right },
+		{ overlap.bottom, after.left, after.bottom, after.right },
+		{ overlap.top, after.left, overlap.bottom, overlap.left },
+		{ overlap.top, overlap.right, overlap.bottom, after.right },
+	};
+	RgnHandle gained = NewRgn(), one = NewRgn();
+
+	for (int i = 0; gained && one && i < 4; i++)
+	{
+		if (EmptyRect(&parts[i]))
+			continue;
+		// an overlay window is transparent where it has not been drawn
+		if (window->windowClass != kOverlayWindowClass)
+			_QDPortClearRectToWhite(window->port, &parts[i]);
+		RectRgn(one, &parts[i]);
+		UnionRgn(gained, one, gained);
+	}
+	if (gained && !EmptyRgn(gained))
+		InvalWindowRgn(window, gained);
+	if (gained)
+		DisposeRgn(gained);
+	if (one)
+		DisposeRgn(one);
+}
+#endif
+
 static void windowBoundsChanged(WindowRef window, const Rect* now, UInt32 flags)
 {
 	Rect previous = window->content;
@@ -835,6 +908,8 @@ static void windowBoundsChanged(WindowRef window, const Rect* now, UInt32 flags)
 
 	// a window of the window system that shares the screen uncovers what it leaves of the windows behind it (on the classic screen
 	// applyBounds sees to it)
+	if (!window->screen)
+		takeScreenWrites();
 	struct ScreenVisibility* before = !window->screen && sharesScreen(window) ? screenVisibility() : NULL;
 
 	window->content = *now;
@@ -842,9 +917,12 @@ static void windowBoundsChanged(WindowRef window, const Rect* now, UInt32 flags)
 	syncRecord(window);
 	if (window->port)
 	{
+		Rect shownBefore = portPixelsRect(window->port);
+
 		QDPortSetGlobalOrigin(window->port, now->left, now->top);
 		if (now->right - now->left != previous.right - previous.left || now->bottom - now->top != previous.bottom - previous.top)
 			_QDResizePort(window->port, now->right - now->left, now->bottom - now->top);
+		contentGainedPixels(window, &shownBefore);
 	}
 #endif
 	screenUncovered(before);
@@ -1333,8 +1411,10 @@ static OSStatus styleOfWindow(WindowClass cls, WindowAttributes attributes, uint
 			return errUnrecognizedWindowClass;
 	}
 
-	if (cls != kOverlayWindowClass && cls != kPlainWindowClass && cls != kAltPlainWindowClass && cls != kSimpleWindowClass &&
-		!(attributes & kWindowResizableAttribute))
+	// A window without the resizable attribute has no size box, so the user cannot resize it (the program may, with SizeWindow): a plain
+	// box as well as a document window (Inside Macintosh: Macintosh Toolbox Essentials, "Window Manager": only a window with a size box is
+	// resized by the user). The window system is told so, and does not give it a size of its own choosing (a tiling compositor).
+	if (cls != kOverlayWindowClass && !(attributes & kWindowResizableAttribute))
 		flags |= kCGSWindowStyleFixedSize;
 	if (!(attributes & kWindowCloseBoxAttribute))
 		flags |= kCGSWindowStyleNoClose;
@@ -1728,6 +1808,8 @@ static void releaseWindowPic(struct ClassicWindowFields* fields)
 
 static void destroyWindow(WindowRef window)
 {
+	if (g_displayCover == window)
+		g_displayCover = NULL;
 	// The definition function frees what it keeps for the window (wDispose), while the window is still whole
 	if (window->defProc)
 		window->defProc(window->defVariation, window, kHIClassicWindowMsgDispose, 0);
@@ -1880,6 +1962,8 @@ struct ScreenVisibility
 #ifndef __LP64__
 // (QDDrawing.c) whether the window ports of the program have the screen's memory as their portBits with windows of the window system
 extern Boolean _QDWindowPortsShareScreen(void);
+extern Boolean _QDWindowPortsComposeOnScreen(void);
+extern Boolean _QDIsClassicEnvironment(void);
 #endif
 
 // Whether the window shares the screen's memory with the program's other windows: a window of the classic screen, or a window of the
@@ -2023,10 +2107,21 @@ static void setScreenVisRgns(const struct ScreenVisibility* v)
 #endif
 }
 
+// After a change of what the windows show: the window ports of the classic launcher are the screen's memory (QDDrawing.c, "what the windows
+// show, in the screen's memory"), so the memory has what is on the screen now, also the background of a window that nobody drew in yet.
+// What the program writes there next replaces it, whatever value it writes.
+static void composeOnScreen(void)
+{
+#ifndef __LP64__
+	_QDWindowPortsComposeOnScreen();
+#endif
+}
+
 // After a change of the windows of the classic screen: each window that was visible before gets the part of its content that it
 // uncovered in its update region. A window that was not visible before (one that is shown) is all to be drawn already.
 static void screenUncovered(struct ScreenVisibility* before)
 {
+	composeOnScreen();
 	if (!before)
 		return;
 
@@ -2058,6 +2153,18 @@ static void screenUncovered(struct ScreenVisibility* before)
 	freeScreenVisibility(before);
 }
 
+// Whether the program has a window on the screen that covers the displays
+static bool displayIsCovered(void)
+{
+	return g_displayCover && g_displayCover->visible && !g_displayCover->appHidden && !g_displayCover->screen;
+}
+
+// Whether the window that covers the displays hides this one (_HIWindowSetCoversDisplays)
+static bool isUnderDisplayCover(WindowRef window)
+{
+	return displayIsCovered() && window != g_displayCover && !window->screen && layerOf(window) < 2 && window->kind != dialogKind;
+}
+
 // Shows, hides or raises the window system's window, or paints the window of the classic screen again
 // The window that owns the window, for a window system that cannot place a window itself but can attach it to another one
 // (see _CGSWindowSetOwner), NULL for none.
@@ -2066,12 +2173,15 @@ static void screenUncovered(struct ScreenVisibility* before)
 //  - A floating or utility window belongs to the frontmost document window.
 static WindowRef ownerOfWindow(WindowRef window)
 {
-	if (window->screen)
+	if (window->screen || window == g_displayCover)
 		return NULL;
 	if (window->sheetParent)
 		return window->sheetParent;
 	if (window->drawerParent && window->drawerState != 0 && window->drawerState != kWindowDrawerClosed)
 		return window->drawerParent;
+	// what is in front of the window that covers the displays stays in front of it
+	if (displayIsCovered())
+		return g_displayCover;
 	if (window->classic)
 		return g_classicAnchor != NULL && g_classicAnchor != window && g_classicAnchor->visible ? g_classicAnchor : NULL;
 	if (!isFloating(window))
@@ -2136,7 +2246,7 @@ static void windowLeftScreen(WindowRef gone)
 		pthread_mutex_lock(&g_lock);
 		for (struct OpaqueWindowPtr* w = g_windows; w; w = w->next)
 		{
-			if (w != gone && w->classic && w->visible && !w->screen && w->cgsWindow && (!anchor || w->shownSeq < anchor->shownSeq))
+			if (w != gone && w->classic && w->visible && !w->covered && !w->screen && w->cgsWindow && (!anchor || w->shownSeq < anchor->shownSeq))
 				anchor = w;
 		}
 		pthread_mutex_unlock(&g_lock);
@@ -2147,7 +2257,8 @@ static void windowLeftScreen(WindowRef gone)
 	pthread_mutex_lock(&g_lock);
 	for (struct OpaqueWindowPtr* w = g_windows; w && count < 64; w = w->next)
 	{
-		if (w != gone && w->ownerWindow == gone && w->visible && !w->screen && w->cgsWindow && w != g_classicAnchor)
+		if (w != gone && w->ownerWindow == gone && w->visible && !w->covered && !w->screen && w->cgsWindow &&
+			(w != g_classicAnchor || gone == g_displayCover))
 			again[count++] = w;
 	}
 	pthread_mutex_unlock(&g_lock);
@@ -2159,6 +2270,58 @@ static void windowLeftScreen(WindowRef gone)
 	}
 }
 
+// Takes a window that is under the one that covers the displays off the host's screen, and says so. Nothing of it can be seen, and
+// the host, where the cover is as large as the program made it, would show it beside the cover or move it.
+static bool keepCovered(WindowRef window)
+{
+	if (!isUnderDisplayCover(window))
+	{
+		window->covered = false;
+		return false;
+	}
+	if (!window->covered)
+	{
+		window->covered = true;
+		window->ownerWindow = NULL;
+		CGSOrderWindow(connection(), window->cgsWindow, kCGSOrderOut, 0);
+		windowLeftScreen(window);
+	}
+	return true;
+}
+
+// The window that covers the displays was shown, hidden or restacked
+static void displayCoverChanged(void)
+{
+	WindowRef windows[128];
+	int count = 0;
+
+	pthread_mutex_lock(&g_lock);
+	for (struct OpaqueWindowPtr* w = g_windows; w && count < 128; w = w->next)
+	{
+		if (w != g_displayCover && w->visible && !w->collapsed && !w->appHidden && !w->screen && w->cgsWindow)
+			windows[count++] = w;
+	}
+	pthread_mutex_unlock(&g_lock);
+	for (int i = 0; i < count; i++)
+	{
+		if (windows[i]->covered || isUnderDisplayCover(windows[i]) || ownerOfWindow(windows[i]) != windows[i]->ownerWindow)
+			orderOnScreen(windows[i]);
+	}
+}
+
+// For DrawSprocket: the window stands for one that covers all the displays, as an active context does (Apple Game Sprockets Guide, "About
+// DrawSprocket" and "Play State": the desktop and everything on it is hidden, and the display is the program's to draw to). While it is
+// shown, the other windows of the program are not on the host's screen, wherever the program puts them in the order of the windows; they
+// are shown again when it is hidden or disposed of. A window of the Dialog Manager or of a modal or alert class is in front of it: the
+// program waits for the user's answer there. NULL for none.
+void _HIWindowSetCoversDisplays(WindowRef window)
+{
+	if (window && !IsValidWindowPtr(window))
+		return;
+	g_displayCover = window;
+	displayCoverChanged();
+}
+
 static void orderWindowSystem(WindowRef window, CGSWindowOrderingMode mode)
 {
 	windowsShownChanged();
@@ -2168,10 +2331,17 @@ static void orderWindowSystem(WindowRef window, CGSWindowOrderingMode mode)
 		return;
 	}
 	if (mode != kCGSOrderOut)
+	{
+		if (keepCovered(window))
+			return;
 		attachToOwner(window);
+	}
+	window->covered = false;
 	CGSOrderWindow(connection(), window->cgsWindow, mode, 0);
 	if (mode == kCGSOrderOut)
 		windowLeftScreen(window);
+	if (window == g_displayCover)
+		displayCoverChanged();
 	else if (!window->classic && !isFloating(window) && layerOfClass(window->windowClass) == 0)
 		ownWaitingFloatingWindows(window);
 }
@@ -2204,13 +2374,37 @@ static void orderOnScreen(WindowRef window)
 		repaintOnScreen(window);
 		return;
 	}
+	if (keepCovered(window))
+		return;
 	attachToOwner(window);
 	front = onScreenWindowInFront(window);
 	if (front == NULL || CGSOrderWindow(connection(), window->cgsWindow, kCGSOrderBelow, front->cgsWindow) != kCGErrorSuccess)
 		CGSOrderWindow(connection(), window->cgsWindow, kCGSOrderAbove, 0);
+	if (window == g_displayCover)
+		displayCoverChanged();
 	if (!window->classic && !isFloating(window) && layerOfClass(window->windowClass) == 0)
 		ownWaitingFloatingWindows(window);
 }
+
+#ifndef __LP64__
+// A window that the classic Window Manager shows gets its regions from its port's rectangle, and only then: "Calculating Regions" in Inside
+// Macintosh: Macintosh Toolbox Essentials (Window Manager, "Handling Requests to a Window Definition Function") says that the structure and
+// content regions are based on the rectangle of the port and that they are asked for only if the window is visible. A program may
+// therefore write portRect in the record of a window it has hidden, and the window has that size when it is shown.
+static void takePortSize(WindowRef window)
+{
+	Rect port, content = window->content;
+
+	if (!window->port || !_QDIsClassicEnvironment())
+		return;
+	GetPortBounds(window->port, &port);
+	if (EmptyRect(&port) || (port.right - port.left == content.right - content.left && port.bottom - port.top == content.bottom - content.top))
+		return;
+	content.right = (short) (content.left + (port.right - port.left));
+	content.bottom = (short) (content.top + (port.bottom - port.top));
+	applyBounds(window, &content, 0);
+}
+#endif
 
 void ShowWindow(WindowRef window)
 {
@@ -2218,7 +2412,11 @@ void ShowWindow(WindowRef window)
 		return;
 
 	sendWindowEvent(window, kEventWindowShowing);
+#ifndef __LP64__
+	takePortSize(window);
+#endif
 
+	takeScreenWrites();
 	struct ScreenVisibility* before = sharesScreen(window) ? screenVisibility() : NULL;
 
 	window->visible = true;
@@ -2274,10 +2472,15 @@ void HideWindow(WindowRef window)
 
 	sendWindowEvent(window, kEventWindowHiding);
 
+	takeScreenWrites();
 	struct ScreenVisibility* before = sharesScreen(window) ? screenVisibility() : NULL;
 
 	window->visible = false;
 	syncRecord(window);
+	// Only visible windows get update events (Inside Macintosh volume I, Window Manager, CheckUpdate): one that is still queued is
+	// taken back. ShowWindow asks for the whole content to be drawn.
+	if (window->updatePending)
+		cancelWindowUpdate(window);
 	orderWindowSystem(window, kCGSOrderOut);
 	screenUncovered(before);
 	_HIMenuStripsChanged();
@@ -2312,6 +2515,7 @@ void SelectWindow(WindowRef window)
 	if (!IsValidWindowPtr(window))
 		return;
 
+	takeScreenWrites();
 	pthread_mutex_lock(&g_lock);
 	struct ScreenVisibility* before = screenVisibilityLocked();
 	unlinkWindow(window);
@@ -2331,18 +2535,60 @@ void SelectWindow(WindowRef window)
 		activateWindow(window);
 }
 
+// The window of the application that is behind this one and on the screen, or NULL
+static WindowRef onScreenWindowBehind(WindowRef window)
+{
+	WindowRef behind = NULL;
+
+	pthread_mutex_lock(&g_lock);
+	for (struct OpaqueWindowPtr* w = window->next; w; w = w->next)
+	{
+		if (w->visible && !w->collapsed && !w->appHidden && !w->covered && !w->screen)
+		{
+			behind = w;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_lock);
+	return behind;
+}
+
+// Brings the window of the window system to its place in the list without asking for the input focus. A plain raise
+// makes a window manager that focuses a raised window report the window as activated, later, when the program may have
+// done more; ordering above the next window of the program moves no focus.
+static void orderWindowWithoutActivating(WindowRef window)
+{
+	WindowRef behind;
+
+	windowsShownChanged();
+	if (window->screen || onScreenWindowInFront(window) || !(behind = onScreenWindowBehind(window)))
+	{
+		orderOnScreen(window);
+		return;
+	}
+	if (keepCovered(window))
+		return;
+	attachToOwner(window);
+	if (CGSOrderWindow(connection(), window->cgsWindow, kCGSOrderAbove, behind->cgsWindow) != kCGErrorSuccess)
+		CGSOrderWindow(connection(), window->cgsWindow, kCGSOrderAbove, 0);
+	if (!window->classic && !isFloating(window) && layerOfClass(window->windowClass) == 0)
+		ownWaitingFloatingWindows(window);
+}
+
+// Moves the window to the front without highlighting or activating it (Window Manager Reference, BringToFront)
 void BringToFront(WindowRef window)
 {
 	if (!IsValidWindowPtr(window))
 		return;
 
+	takeScreenWrites();
 	pthread_mutex_lock(&g_lock);
 	struct ScreenVisibility* before = screenVisibilityLocked();
 	unlinkWindow(window);
 	linkWindowInFront(window);
 	pthread_mutex_unlock(&g_lock);
 	if (window->visible)
-		orderWindowSystem(window, kCGSOrderAbove);
+		orderWindowWithoutActivating(window);
 	screenUncovered(before);
 }
 
@@ -2351,6 +2597,7 @@ void SendBehind(WindowRef window, WindowRef behindWindow)
 	if (!IsValidWindowPtr(window))
 		return;
 
+	takeScreenWrites();
 	pthread_mutex_lock(&g_lock);
 	struct ScreenVisibility* before = screenVisibilityLocked();
 	unlinkWindow(window);
@@ -2634,6 +2881,7 @@ OSStatus CollapseWindow(WindowRef window, Boolean collapse)
 	if (window->collapsed == (bool) collapse)
 		return noErr;
 
+	takeScreenWrites();
 	struct ScreenVisibility* before = sharesScreen(window) ? screenVisibility() : NULL;
 
 	window->collapsed = collapse;
@@ -3414,7 +3662,7 @@ static void drawWithDefinition(WindowRef window, const Rect* clip, SInt32 part)
 		PenNormal();
 		window->defProc(window->defVariation, window, kHIClassicWindowMsgDraw, part);
 		SetPortClipRegion((CGrafPtr) wmgr, savedClip);
-		SetGWorld(savedPort, savedDevice);
+		_HIRestorePortAndDevice(savedPort, savedDevice);
 	}
 	if (savedClip)
 		DisposeRgn(savedClip);
@@ -4549,7 +4797,7 @@ OSStatus _HIStandardWindowEventHandler(EventHandlerCallRef call, EventRef event,
 
 	if (kind == kEventMouseDown)
 	{
-		if (!window->active && canActivate(window) && !(window->attributes & kWindowIgnoreClicksAttribute))
+		if (!g_eventManagerMouse && !window->active && canActivate(window) && !(window->attributes & kWindowIgnoreClicksAttribute))
 			SelectWindow(window);
 
 		// A click in the menu strip is not for the window: the application's handlers come next, and the
@@ -5289,6 +5537,111 @@ OSStatus GetWindowProxyFSSpec(WindowRef window, FSSpec* outFile)
 			*outFile = proxy->spec;
 			return noErr;
 	}
+}
+#endif
+
+#ifndef __LP64__
+// A Command-click in the title of a window asks for its path menu (Window Manager Reference,
+// IsWindowPathSelectClick and WindowPathSelect)
+Boolean IsWindowPathSelectClick(WindowRef window, const EventRecord* event)
+{
+	WindowRef hit = NULL;
+
+	if (!IsValidWindowPtr(window) || !event || event->what != mouseDown || !(event->modifiers & cmdKey))
+		return false;
+
+	WindowPartCode part = FindWindow(event->where, &hit);
+
+	return hit == window && (part == inDrag || part == inProxyIcon);
+}
+
+// The default menu lists the file of the window's proxy and the folders that hold it, the file first;
+// choosing one opens it in the Finder
+static OSStatus windowPathMenu(WindowRef window, MenuRef* outMenu, CFMutableArrayRef urls)
+{
+	FSRef ref;
+	OSStatus status = HIWindowGetProxyFSRef(window, &ref);
+	CFURLRef url;
+
+	if (status != noErr)
+		return status;
+	url = CFURLCreateFromFSRef(NULL, &ref);
+	if (!url)
+		return fnfErr;
+	status = CreateNewMenu(32000, 0, outMenu);
+	while (status == noErr && url)
+	{
+		CFStringRef name = CFURLCopyLastPathComponent(url);
+		CFStringRef path = CFURLCopyFileSystemPath(url, kCFURLPOSIXPathStyle);
+		CFURLRef parent = NULL;
+
+		if (name)
+			status = AppendMenuItemTextWithCFString(*outMenu, name, 0, 0, NULL);
+		CFArrayAppendValue(urls, url);
+		if (path && !CFEqual(path, CFSTR("/")))
+			parent = CFURLCreateCopyDeletingLastPathComponent(NULL, url);
+		if (name)
+			CFRelease(name);
+		if (path)
+			CFRelease(path);
+		CFRelease(url);
+		url = parent;
+	}
+	if (url)
+		CFRelease(url);
+	return status;
+}
+
+OSStatus WindowPathSelect(WindowRef window, MenuRef menu, SInt32* outMenuResult)
+{
+	MenuRef path = NULL;
+	CFMutableArrayRef urls = NULL;
+
+	if (outMenuResult)
+		*outMenuResult = 0;
+	if (!IsValidWindowPtr(window))
+		return errInvalidWindowPtr;
+	if (!menu)
+	{
+		urls = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+
+		OSStatus status = windowPathMenu(window, &path, urls);
+
+		if (status != noErr)
+		{
+			if (path)
+				DisposeMenu(path);
+			CFRelease(urls);
+			return status;
+		}
+		menu = path;
+	}
+
+	// The menu is shown over the title, in the menu list only while it is tracked
+	Boolean insert = GetMenuHandle(GetMenuID(menu)) != menu;
+
+	if (insert)
+		InsertMenu(menu, kInsertHierarchicalMenu);
+
+	long choice = PopUpMenuSelect(menu, window->content.top - 22, (window->content.left + window->content.right) / 2 - 50, 0);
+
+	if (insert)
+		DeleteMenu(GetMenuID(menu));
+	if (path)
+	{
+		CFIndex item = choice & 0xffff;
+
+		FSRef ref;
+
+		if ((choice >> 16) != 0 && item >= 1 && item <= CFArrayGetCount(urls)
+			&& CFURLGetFSRef(CFArrayGetValueAtIndex(urls, item - 1), &ref))
+			LSOpenFSRef(&ref, NULL);
+		DisposeMenu(path);
+		CFRelease(urls);
+	}
+	else if (outMenuResult)
+		*outMenuResult = choice;
+	return noErr;
 }
 #endif
 
@@ -6091,6 +6444,25 @@ static bool isMenuBarClick(EventRef event)
 // For the classic Event Manager: whether an event is one for a window of the program that is classic, or for no
 // window of the program that has handlers of its own. A mouse event goes to the window under the pointer (or the one
 // that had the mouse down), a key event to the user focus window.
+Boolean _HIEventIsForCarbonWindow(EventRef event)
+{
+	// (a mouse down in the menu bar is not for a window: the program tracks the menu)
+	if (GetEventKind(event) == kEventMouseDown && isMenuBarClick(event))
+		return false;
+
+	CGEventRef cgEvent = CopyEventCGEvent(event);
+	WindowRef window = NULL;
+
+	if (cgEvent)
+	{
+		window = windowForCGSWindow((CGSWindowID) CGEventGetIntegerValueField(cgEvent, kCGMouseEventWindowUnderMousePointer));
+		CFRelease(cgEvent);
+	}
+	if (g_mouseGrab && IsValidWindowPtr(g_mouseGrab) && GetEventKind(event) != kEventMouseDown)
+		window = g_mouseGrab;
+	return window && !window->classic;
+}
+
 Boolean _HIEventIsForClassicWindow(EventRef event)
 {
 	WindowRef window = NULL;
@@ -6117,7 +6489,37 @@ Boolean _HIEventIsForClassicWindow(EventRef event)
 		if (!window && _HIEventIsInForeignWindow(event))
 			return false;
 	}
-	return window == NULL || window->classic;
+	// (the input of a Carbon window too: see _HIWindowOfferMouse(); only the mouse downs of a window with the
+	// standard handler stay with its handlers)
+	return window == NULL || window->classic || !(window->attributes & kWindowStandardHandlerAttribute) ||
+		GetEventClass(event) == kEventClassKeyboard || GetEventKind(event) == kEventMouseUp;
+}
+
+Boolean _HIKeyUpIsOfferedToHandlers(void)
+{
+	WindowRef window = GetUserFocusWindow();
+
+	return window && (window->attributes & kWindowStandardHandlerAttribute);
+}
+
+// QUIRK: a program that reads its events with WaitNextEvent() gets the mouse downs, mouse ups and keys of Carbon
+// windows too, not only those of the Window Manager's classic windows. The handlers of the window and of the
+// application come first; what they do not take is returned, and the window is left as it is (the program selects
+// it, as it does after FindWindow()). The standard handler takes the mouse down (and selects the window), but the
+// mouse up and the keys are still returned. Not documented. Evidence: black-box observation on Mac OS X 10.14.4
+// (tier 2) of compositing windows with and without the standard handler, with window handlers that took the event or
+// did not; a 64-bit program, which can only make compositing windows. For the non-compositing windows of a 32-bit
+// program this is inference from that and from their update and activate events (10.14.4 i386).
+// Test: tests/src/carbon_window_event_manager_input.c
+OSStatus _HIWindowOfferMouse(EventRef event)
+{
+	bool outer = g_eventManagerMouse;
+	OSStatus status;
+
+	g_eventManagerMouse = true;
+	status = SendEventToEventTarget(event, GetEventDispatcherTarget());
+	g_eventManagerMouse = outer;
+	return status;
 }
 
 // The window definition IDs of NewWindow(): the pre-Appearance ones (documentProc, ...) and the Appearance ones
@@ -7707,9 +8109,10 @@ void _HIWindowGetWMgrPort(GrafPtr* wPort)
 			// the size of the screen would take that much from the program's heap, which a program of the time has little of.
 			if (_HIClassicScreenOn())
 				SetRect(&bounds, 0, 0, 1, 1);
-			// one bit a pixel, in the program's heap: the pixels of a port outside the classic screen are its own and nothing
-			// shows them (on the classic screen the port is given the screen's, below)
-			if (NewGWorld(&world, 1, &bounds, NULL, NULL, 0) != noErr)
+			// one bit a pixel, a world of the system's (the Window Manager port of a Mac draws into the screen and has no pixel image
+			// in the program's heap): the pixels of a port outside the classic screen are its own and nothing shows them (on the
+			// classic screen the port is given the screen's, below)
+			if (_QDNewSystemGWorld(&world, 1, &bounds) != noErr)
 				world = NULL;
 		}
 		if (world)

@@ -17,20 +17,48 @@ target_include_directories(fmt::fmt INTERFACE "${DYNARMIC_SOURCE_DIR}/externals/
 target_compile_definitions(fmt::fmt INTERFACE FMT_HEADER_ONLY=1)
 # Keep imported include directories in their native compiler search order.
 set(CMAKE_NO_SYSTEM_FROM_IMPORTED ON)
+# The top-level CMakeLists.txt removes -DNDEBUG from the optimised build types to keep the
+# assertions of Darling's own code. Dynarmic's debug checks are not such assertions: they verify
+# every translated block again (VerificationPass, the argument checks of each IR instruction) and
+# take a noticeable share of the time spent translating. Optimised builds of the recompiler and of
+# the backend that includes its headers leave them out again.
+foreach (lang C CXX)
+	foreach (config RELEASE RELWITHDEBINFO MINSIZEREL)
+		set(_dynarmic_saved_${lang}_${config} "${CMAKE_${lang}_FLAGS_${config}}")
+		string(APPEND CMAKE_${lang}_FLAGS_${config} " -DNDEBUG")
+	endforeach()
+endforeach()
 add_subdirectory("${DYNARMIC_SOURCE_DIR}" dynarmic EXCLUDE_FROM_ALL)
+foreach (lang C CXX)
+	foreach (config RELEASE RELWITHDEBINFO MINSIZEREL)
+		set(CMAKE_${lang}_FLAGS_${config} "${_dynarmic_saved_${lang}_${config}}")
+	endforeach()
+endforeach()
 
 add_library(darling-dynarmic SHARED darling_dynarmic.cpp)
 target_compile_features(darling-dynarmic PRIVATE cxx_std_20)
+target_compile_definitions(darling-dynarmic PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 target_link_libraries(darling-dynarmic PRIVATE dynarmic)
 set(backend_exports "${CMAKE_CURRENT_SOURCE_DIR}/darling_dynarmic.map")
-target_link_options(darling-dynarmic PRIVATE "LINKER:--version-script=${backend_exports}" "LINKER:--no-undefined")
+# The persistent translation cache only reads files written by the same build: it compares the GNU build ID.
+target_link_options(darling-dynarmic PRIVATE "LINKER:--version-script=${backend_exports}" "LINKER:--no-undefined"
+	"LINKER:--build-id=sha1")
 set_property(TARGET darling-dynarmic APPEND PROPERTY LINK_DEPENDS "${backend_exports}")
 install(TARGETS darling-dynarmic DESTINATION libexec/darling/lib)
 
 # The static loader links the same backend in; see resolve_backend in emu_arm64.c.
 add_library(darling-dynarmic-linked STATIC darling_dynarmic.cpp)
 target_compile_features(darling-dynarmic-linked PRIVATE cxx_std_20)
+target_compile_definitions(darling-dynarmic-linked PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 target_link_libraries(darling-dynarmic-linked PRIVATE dynarmic)
+# Ahead-of-time translations of the arm64 libraries (darling_aot.cpp), made when Darling is installed.
+add_executable(darling-aot darling_aot.cpp)
+target_compile_features(darling-aot PRIVATE cxx_std_20)
+target_include_directories(darling-aot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src/external/dyld/src")
+target_link_libraries(darling-aot PRIVATE darling-dynarmic)
+# The project skips CMake's rpaths: the tool finds the backend next to it.
+target_link_options(darling-aot PRIVATE "-Wl,-rpath,\$ORIGIN")
+install(TARGETS darling-aot DESTINATION libexec/darling/lib)
 
 add_executable(mldr_dynarmic_test "${CMAKE_SOURCE_DIR}/tests/mldr/dynarmic.c")
 target_include_directories(mldr_dynarmic_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -72,7 +100,7 @@ if (DARLING_ARM64_HOST_LIBRARIES)
 	add_library(mldr_arm64_hostlib_fixture SHARED "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_hostlib_fixture.c")
 	set_target_properties(mldr_arm64_hostlib_fixture PROPERTIES OUTPUT_NAME darling-arm64-hostlib-test SOVERSION 1)
 	add_executable(mldr_arm64_hostlib_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_hostlib.c"
-		emu_arm64_hostlib.c emu_arm64_host_syscall.c emu_arm64_vm.c ../emu_sysv64_invoke.S)
+		emu_arm64_hostlib.c emu_arm64_hostcall.c emu_arm64_sysv.S emu_arm64_host_syscall.c emu_arm64_vm.c ../emu_sysv64_invoke.S)
 	target_include_directories(mldr_arm64_hostlib_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/.." ${FFMPEG_INCLUDE_DIR})
 	target_compile_options(mldr_arm64_hostlib_test PRIVATE -pthread)
 	target_link_options(mldr_arm64_hostlib_test PRIVATE -pthread)
@@ -81,3 +109,10 @@ if (DARLING_ARM64_HOST_LIBRARIES)
 	add_test(NAME mldr_arm64_hostlib COMMAND mldr_arm64_hostlib_test)
 	set_tests_properties(mldr_arm64_hostlib PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:mldr_arm64_hostlib_fixture>")
 endif()
+
+# Exercise the simulator's direct memory, tagged pointers, interrupts and fork paths.
+add_executable(mldr_dynarmic_shared_test "${CMAKE_SOURCE_DIR}/tests/mldr/dynarmic_shared.c")
+target_include_directories(mldr_dynarmic_shared_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(mldr_dynarmic_shared_test PRIVATE darling-dynarmic pthread)
+add_test(NAME mldr_dynarmic_shared COMMAND mldr_dynarmic_shared_test)
+set_tests_properties(mldr_dynarmic_shared PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:darling-dynarmic>")

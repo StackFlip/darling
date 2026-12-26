@@ -562,3 +562,19 @@
 [submodule "src/external/fluidsynth"]
 	path = src/external/fluidsynth
 	url = https://github.com/darlinghq/fluidsynth.git
+[submodule "src/external/astc-encoder"]
+	path = src/external/astc-encoder
+	url = https://github.com/darlinghq/astc-encoder.git
+	branch = 5.x
+[submodule "src/external/highway"]
+	path = src/external/highway
+	url = https://github.com/darlinghq/darling-highway.git
+	branch = darling-v0.13.0
+[submodule "src/external/libjxl"]
+	path = src/external/libjxl
+	url = https://github.com/darlinghq/darling-libjxl.git
+	branch = darling-v0.13.0
+[submodule "src/external/skcms"]
+	path = src/external/skcms
+	url = https://github.com/darlinghq/darling-skcms.git
+	branch = darling-v0.13.0

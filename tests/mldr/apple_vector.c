@@ -40,6 +40,9 @@
 #include "stack.c"
 
 static bool g_have_rseq;
+#if DARLING_EMU_GUEST_ARM64
+static bool g_emulated;
+#endif
 
 void elfcalls_make(struct elf_calls* calls)
 {
@@ -68,7 +71,7 @@ struct elf_calls* emu_elfcalls_get_trampoline_table(const struct elf_calls* host
 uintptr_t emu_arm64_elfcalls(const struct elf_calls* host_calls)
 {
 	(void)host_calls;
-	abort(); // This fixture builds a native ARM64 stack.
+	return 0x5000; // the emulated process's table
 }
 #endif
 
@@ -105,8 +108,8 @@ static bool vector_has_prefix(char** vector, size_t count, const char* prefix)
 // the entries up to the first NULL after envp.
 static size_t build_signed_apple_vector(bool have_rseq, bool ptrauth_disabled, bool nano, const char* cdhash, const char* boothash, char** apple, size_t apple_max, bool* terminated)
 {
-	static char* argv[] = { "prog", NULL };
-	static char* envp[] = { "A=B", NULL };
+	char* argv[] = { "prog", NULL };
+	char* envp[] = { "A=B", NULL };
 	const size_t stack_size = 1 << 20;
 	void* base = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	struct load_results lr = {0};
@@ -122,6 +125,17 @@ static size_t build_signed_apple_vector(bool have_rseq, bool ptrauth_disabled, b
 	lr.mh = 0x100000000;
 	lr.stack_top = (unsigned long) base + stack_size;
 	lr.stack_map_size = stack_size;
+#if DARLING_EMU_GUEST_ARM64
+	lr.emulated_arm64 = g_emulated;
+	lr.has_dylinker = g_emulated;
+	if (g_emulated) {
+		// emu_arm64_copy_arguments places both strings above the stack top before setup_stack64.
+		lr.stack_top -= 16;
+		lr.stack_map_size -= 16;
+		argv[0] = memcpy((char*)lr.stack_top, "prog", sizeof("prog"));
+		envp[0] = memcpy((char*)lr.stack_top + 8, "A=B", sizeof("A=B"));
+	}
+#endif
 	lr.exec_spawn_flags = nano ? MLDR_EXEC_SPAWN_NANO : 0;
 	lr.argc = 1;
 	lr.argv = argv;
@@ -217,5 +231,18 @@ int main(void)
 	check(count == 3 && terminated && !vector_has(apple, count, "MallocNanoZone=1"), "no Nano without request");
 #endif
 	test_boothash();
+#if DARLING_EMU_GUEST_ARM64
+	// Emulated threads have a TSD slot. The CPU number varies and is read via getcpu.
+	g_emulated = true;
+	count = build_apple_vector(false, false, true, apple, 16, &terminated);
+	char expected[64];
+	check(count == 6 && terminated, "emulated arm64: 6 entries, NULL after the last");
+	snprintf(expected, sizeof(expected), "darling_tsd_slot_offset=%lx", EMU_ARM64_TSD_SLOT_OFFSET);
+	check(vector_has(apple, count, expected), "emulated arm64: TSD slot offset present");
+	check(!vector_has_prefix(apple, count, "darling_rseq_cpu_offset="), "emulated arm64: no fixed CPU number");
+	check(vector_has_prefix(apple, count, "elf_calls_size="), "emulated arm64: elf_calls_size present");
+	check(vector_has(apple, count, "elf_calls=5000"), "emulated arm64: the emulated elf_calls table");
+	check(vector_has(apple, count, "MallocNanoZone=1"), "emulated arm64: Nano request");
+#endif
 	return failures ? 1 : 0;
 }
