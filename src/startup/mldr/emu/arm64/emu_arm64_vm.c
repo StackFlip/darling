@@ -33,7 +33,37 @@ struct emu_arm64_waiter {
 	_Atomic uint32_t changed;
 };
 
-static void lock_vm(struct emu_arm64_vm* vm, bool write);
+// Copies to and from guest memory. An aligned word that another CPU uses at the same time
+// is moved in one piece, as by the guest's own instructions.
+static void copy_from_guest(void* data, uintptr_t address, size_t size)
+{
+	if (size == sizeof(uint64_t) && !(address % sizeof(uint64_t))) {
+		const uint64_t value = __atomic_load_n((const uint64_t*)address, __ATOMIC_RELAXED);
+		memcpy(data, &value, size);
+	} else if (size == sizeof(uint32_t) && !(address % sizeof(uint32_t))) {
+		const uint32_t value = __atomic_load_n((const uint32_t*)address, __ATOMIC_RELAXED);
+		memcpy(data, &value, size);
+	} else {
+		memcpy(data, (const void*)address, size);
+	}
+}
+
+static void copy_to_guest(uintptr_t address, const void* data, size_t size)
+{
+	if (size == sizeof(uint64_t) && !(address % sizeof(uint64_t))) {
+		uint64_t value;
+		memcpy(&value, data, size);
+		__atomic_store_n((uint64_t*)address, value, __ATOMIC_RELAXED);
+	} else if (size == sizeof(uint32_t) && !(address % sizeof(uint32_t))) {
+		uint32_t value;
+		memcpy(&value, data, size);
+		__atomic_store_n((uint32_t*)address, value, __ATOMIC_RELAXED);
+	} else {
+		memcpy((void*)address, data, size);
+	}
+}
+
+static void lock_vm(struct emu_arm64_vm* vm, bool change);
 static void unlock_vm(struct emu_arm64_vm* vm);
 
 static void cancel_waiters(struct emu_arm64_vm* vm, uintptr_t start, size_t size)
@@ -458,16 +488,43 @@ static long unmap_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, u
 	return 0;
 }
 
-static void lock_vm(struct emu_arm64_vm* vm, bool write)
+static pthread_rwlock_t* own_lock_part(struct emu_arm64_vm* vm)
 {
-	if ((write ? pthread_rwlock_wrlock(&vm->lock) : pthread_rwlock_rdlock(&vm->lock)) != 0)
-		abort();
+	static _Atomic unsigned int threads;
+	static _Thread_local unsigned int part = EMU_ARM64_VM_LOCK_PARTS;
+	if (part == EMU_ARM64_VM_LOCK_PARTS)
+		part = atomic_fetch_add_explicit(&threads, 1, memory_order_relaxed) % EMU_ARM64_VM_LOCK_PARTS;
+	return &vm->lock[part].part;
+}
+
+// Without `change` the mappings stay as they are, while other threads use them too. The
+// guest writes its memory without this lock, so copies to it need no more than that.
+static void lock_vm(struct emu_arm64_vm* vm, bool change)
+{
+	if (!change) {
+		if (pthread_rwlock_rdlock(own_lock_part(vm)) != 0)
+			abort();
+		return;
+	}
+	for (size_t i = 0; i < EMU_ARM64_VM_LOCK_PARTS; ++i) {
+		if (pthread_rwlock_wrlock(&vm->lock[i].part) != 0)
+			abort();
+	}
+	vm->changing = true;
 }
 
 static void unlock_vm(struct emu_arm64_vm* vm)
 {
-	if (pthread_rwlock_unlock(&vm->lock) != 0)
-		abort();
+	if (!vm->changing) {
+		if (pthread_rwlock_unlock(own_lock_part(vm)) != 0)
+			abort();
+		return;
+	}
+	vm->changing = false;
+	for (size_t i = EMU_ARM64_VM_LOCK_PARTS; i-- > 0;) {
+		if (pthread_rwlock_unlock(&vm->lock[i].part) != 0)
+			abort();
+	}
 }
 
 void emu_arm64_vm_fork_lock(struct emu_arm64_vm* vm)
@@ -495,7 +552,9 @@ void emu_arm64_vm_fork_finish(struct emu_arm64_vm* vm, bool child)
 		vm->waiters = NULL;
 		vm->wait_changed = (pthread_cond_t)PTHREAD_COND_INITIALIZER;
 		vm->wait_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-		vm->lock = (pthread_rwlock_t)PTHREAD_RWLOCK_INITIALIZER;
+		for (size_t i = 0; i < EMU_ARM64_VM_LOCK_PARTS; ++i)
+			vm->lock[i].part = (pthread_rwlock_t)PTHREAD_RWLOCK_INITIALIZER;
+		vm->changing = false;
 		return;
 	}
 	pthread_mutex_unlock(&vm->wait_lock);
@@ -505,7 +564,8 @@ void emu_arm64_vm_fork_finish(struct emu_arm64_vm* vm, bool child)
 void emu_arm64_vm_destroy(struct emu_arm64_vm* vm)
 {
 	free(vm->regions);
-	pthread_rwlock_destroy(&vm->lock);
+	for (size_t i = 0; i < EMU_ARM64_VM_LOCK_PARTS; ++i)
+		pthread_rwlock_destroy(&vm->lock[i].part);
 	pthread_cond_destroy(&vm->wait_changed);
 	pthread_mutex_destroy(&vm->wait_lock);
 }
@@ -529,14 +589,15 @@ static bool writers_wait(const struct emu_arm64_vm* vm, uintptr_t address, size_
 	return false;
 }
 
-// Releases the address space until a change of the memory that writers wait for.
+// Releases the lock, which must be held without `change`, until a change of the memory
+// that writers wait for.
 static void wait_for_writes(struct emu_arm64_vm* vm)
 {
 	pthread_mutex_lock(&vm->wait_lock);
 	unlock_vm(vm);
 	pthread_cond_wait(&vm->wait_changed, &vm->wait_lock);
 	pthread_mutex_unlock(&vm->wait_lock);
-	lock_vm(vm, true);
+	lock_vm(vm, false);
 }
 
 long emu_arm64_vm_userfault_register(struct emu_arm64_vm* vm, int fd, uintptr_t address, size_t size)
@@ -603,7 +664,7 @@ bool emu_arm64_vm_read(struct emu_arm64_vm* vm, uintptr_t address, void* data, s
 	// The loader and VM bridge give the host read permission on executable
 	// mappings so the CPU backend can fetch their instructions.
 	if (allowed && size)
-		memcpy(data, (const void*)address, size);
+		copy_from_guest(data, address, size);
 	unlock_vm(vm);
 	return allowed;
 }
@@ -613,7 +674,7 @@ long emu_arm64_vm_read_vectors(struct emu_arm64_vm* vm, const struct iovec* loca
 {
 	size_t li = 0, ri = 0, lo = 0, ro = 0;
 	long copied = 0;
-	lock_vm(vm, true);
+	lock_vm(vm, false);
 	while (li < local_count && ri < remote_count && limit) {
 		const size_t local_remaining = local[li].iov_len - lo;
 		const size_t remote_remaining = remote[ri].iov_len - ro;
@@ -692,7 +753,7 @@ int emu_arm64_vm_read_string(struct emu_arm64_vm* vm, uintptr_t address, char* d
 bool emu_arm64_vm_write_outputs(struct emu_arm64_vm* vm, const struct emu_arm64_vm_output* outputs,
 	size_t count)
 {
-	lock_vm(vm, true);
+	lock_vm(vm, false);
 	for (size_t i = 0; i < count; ++i) {
 		if (!access_locked(vm, outputs[i].address, outputs[i].size, PROT_WRITE)) {
 			unlock_vm(vm);
@@ -705,7 +766,7 @@ bool emu_arm64_vm_write_outputs(struct emu_arm64_vm* vm, const struct emu_arm64_
 	}
 	for (size_t i = 0; i < count; ++i) {
 		if (outputs[i].size)
-			memcpy((void*)outputs[i].address, outputs[i].data, outputs[i].size);
+			copy_to_guest(outputs[i].address, outputs[i].data, outputs[i].size);
 	}
 	unlock_vm(vm);
 	return true;
@@ -746,7 +807,7 @@ static enum darling_emu_arm64_exchange exchange_locked(const struct emu_arm64_vm
 enum darling_emu_arm64_exchange emu_arm64_vm_exchange(struct emu_arm64_vm* vm, uintptr_t address,
 	void* expected, const void* replacement, size_t size)
 {
-	lock_vm(vm, true);
+	lock_vm(vm, false);
 	while (writers_wait(vm, address, size))
 		wait_for_writes(vm);
 	const enum darling_emu_arm64_exchange result = exchange_locked(vm, address, expected, replacement, size);
@@ -811,19 +872,19 @@ bool emu_arm64_vm_read_owned(struct emu_arm64_vm* vm, uintptr_t address, void* d
 	lock_vm(vm, false);
 	const bool result = owns_locked(vm, address, size, owner, PROT_READ);
 	if (result)
-		memcpy(data, (const void*)address, size);
+		copy_from_guest(data, address, size);
 	unlock_vm(vm);
 	return result;
 }
 
 bool emu_arm64_vm_write_owned(struct emu_arm64_vm* vm, uintptr_t address, const void* data, size_t size, uint64_t owner)
 {
-	lock_vm(vm, true);
+	lock_vm(vm, false);
 	while (writers_wait(vm, address, size))
 		wait_for_writes(vm);
 	const bool result = owns_locked(vm, address, size, owner, PROT_WRITE);
 	if (result)
-		memcpy((void*)address, data, size);
+		copy_to_guest(address, data, size);
 	unlock_vm(vm);
 	return result;
 }

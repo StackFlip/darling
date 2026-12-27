@@ -27,8 +27,16 @@ struct emu_arm64_region;
 struct emu_arm64_waiter;
 struct iovec;
 
+// Every system call of the guest checks or copies its memory, so all threads take this
+// lock all the time. Each one takes its own part. A change of the mappings takes all.
+enum { EMU_ARM64_VM_LOCK_PARTS = 16 };
+struct emu_arm64_vm_lock {
+	_Alignas(64) pthread_rwlock_t part;
+};
+
 struct emu_arm64_vm {
-	pthread_rwlock_t lock;
+	struct emu_arm64_vm_lock lock[EMU_ARM64_VM_LOCK_PARTS];
+	bool changing; // the lock is held for a change; only its holder sees this set
 	pthread_mutex_t wait_lock;
 	pthread_cond_t wait_changed;
 	struct emu_arm64_waiter* waiters;
@@ -41,7 +49,7 @@ struct emu_arm64_vm {
 	void* context;
 };
 
-#define EMU_ARM64_VM_INITIALIZER { .lock = PTHREAD_RWLOCK_INITIALIZER, \
+#define EMU_ARM64_VM_INITIALIZER { .lock = {[0 ... EMU_ARM64_VM_LOCK_PARTS - 1] = {PTHREAD_RWLOCK_INITIALIZER}}, \
 	.wait_lock = PTHREAD_MUTEX_INITIALIZER, .wait_changed = PTHREAD_COND_INITIALIZER }
 
 // The caller has stopped all CPUs and released the mappings before teardown.

@@ -91,6 +91,60 @@ static void test_concurrent_access(size_t page)
 	emu_arm64_vm_destroy(&vm);
 }
 
+struct shared_access {
+	struct emu_arm64_vm* vm;
+	uintptr_t counter; // stays mapped
+	uintptr_t page;    // comes and goes
+	unsigned int written;
+};
+
+enum { SHARED_THREADS = 20, SHARED_ROUNDS = 5000 }; // more threads than parts of the lock
+
+static void* access_with_others(void* context)
+{
+	struct shared_access* test = context;
+	for (unsigned int i = 0; i < SHARED_ROUNDS; ++i) {
+		uint64_t value = 0, next;
+		CHECK(emu_arm64_vm_read(test->vm, test->counter, &value, sizeof(value), false));
+		do
+			next = value + 1;
+		while (emu_arm64_vm_exchange(test->vm, test->counter, &value, &next, sizeof(value)) != DARLING_EMU_ARM64_EXCHANGED);
+		// A copy to a page that another thread unmaps fails or completes. It never faults.
+		const uint64_t words[2] = {i, ~(uint64_t)i};
+		test->written += emu_arm64_vm_write(test->vm, test->page + 16 * (i % 64), words, sizeof(words));
+	}
+	return NULL;
+}
+
+static void test_shared_access(size_t page)
+{
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	const int rw = PROT_READ | PROT_WRITE, flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	const long memory = emu_arm64_vm_map(&vm, 0, 2 * page, rw, flags, -1, 0);
+	CHECK(memory > 0);
+	struct shared_access tests[SHARED_THREADS];
+	pthread_t threads[SHARED_THREADS];
+	for (int i = 0; i < SHARED_THREADS; ++i) {
+		tests[i] = (struct shared_access){&vm, memory, memory + page, 0};
+		CHECK(pthread_create(&threads[i], NULL, access_with_others, &tests[i]) == 0);
+	}
+	for (unsigned int i = 0; i < 300; ++i) {
+		CHECK(emu_arm64_vm_unmap(&vm, memory + page, page) == 0);
+		CHECK(emu_arm64_vm_map(&vm, memory + page, page, rw, flags | MAP_FIXED, -1, 0) == memory + (long)page);
+		usleep(50);
+	}
+	unsigned int written = 0;
+	for (int i = 0; i < SHARED_THREADS; ++i) {
+		CHECK(pthread_join(threads[i], NULL) == 0);
+		written += tests[i].written;
+	}
+	uint64_t count;
+	CHECK(emu_arm64_vm_read(&vm, memory, &count, sizeof(count), false) && count == SHARED_THREADS * SHARED_ROUNDS);
+	CHECK(written != 0);
+	emu_arm64_vm_unmap(&vm, memory, 2 * page);
+	emu_arm64_vm_destroy(&vm);
+}
+
 struct futex_test {
 	struct emu_arm64_vm* vm;
 	uintptr_t address;
@@ -531,6 +585,7 @@ int main(void)
 	CHECK(munmap(host, page) == 0);
 	emu_arm64_vm_destroy(&vm);
 	test_concurrent_access(page);
+	test_shared_access(page);
 	test_futex_unmap(page);
 	test_syscall_buffers(page);
 	test_fork_advice(page);
