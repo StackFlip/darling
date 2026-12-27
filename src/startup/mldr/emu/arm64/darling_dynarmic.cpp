@@ -5,8 +5,11 @@
 
 #include "emu_arm64_backend.h"
 
+#include <array>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -115,7 +118,18 @@ public:
 
 	void CallSVC(uint32_t immediate) override
 	{
-		stop(DARLING_EMU_ARM64_SVC, current->jit->GetPC() - 4, immediate);
+		auto& jit = *current->jit;
+		const uint64_t address = jit.GetPC() - 4;
+		if (immediate == 0 && current->memory.supervisor_call) {
+			// The registers are in the CPU state here, because a supervisor call ends its block.
+			const uint64_t arguments[2] = {jit.GetRegister(0), jit.GetRegister(1)};
+			uint64_t result;
+			if (current->memory.supervisor_call(current->memory.context, address, jit.GetRegister(8), arguments, &result)) {
+				jit.SetRegister(0, result);
+				return;
+			}
+		}
+		stop(DARLING_EMU_ARM64_SVC, address, immediate);
 	}
 
 	void ExceptionRaised(uint64_t pc, A64::Exception exception) override
@@ -199,6 +213,7 @@ A64::UserConfig config_for(Callbacks& callbacks, Dynarmic::ExclusiveMonitor& mon
 	config.cntfrq_el0 = counter_frequency;
 	config.check_halt_on_memory_access = true;
 	config.enable_cycle_counting = false;
+	config.wall_clock_cntpct = true;
 	if (mode == DARLING_EMU_ARM64_MEMORY_DIRECT) {
 		config.fastmem_pointer = 0;
 		config.fastmem_address_space_bits = user_address_bits;
@@ -239,8 +254,7 @@ struct darling_emu_arm64_process {
 	std::mutex mutex;
 	pthread_mutex_t run_mutex = PTHREAD_MUTEX_INITIALIZER;
 	pthread_cond_t run_changed = PTHREAD_COND_INITIALIZER;
-	size_t running = 0;
-	bool paused = false;
+	std::atomic<bool> paused = false;
 
 	darling_emu_arm64_process(size_t limit, darling_emu_arm64_memory_mode mode)
 		: monitor(limit), config(config_for(callbacks, monitor, mode)),
@@ -258,7 +272,10 @@ struct darling_emu_arm64 {
 	const size_t id;
 	CpuState state;
 
-	bool running = false;
+	// Every supervisor call leaves and enters the CPU again, so this takes no shared
+	// lock. Sequential consistency makes either the CPU see `paused` or a fork see
+	// `running`; see enter and leave.
+	std::atomic<bool> running = false;
 
 	darling_emu_arm64(darling_emu_arm64_process& process, size_t id,
 		const darling_emu_arm64_memory& memory)
@@ -272,6 +289,30 @@ struct darling_emu_arm64 {
 			state.jit.emplace(config, process.shared);
 		else
 			state.jit.emplace(config);
+	}
+
+	void enter()
+	{
+		for (;;) {
+			running = true;
+			if (!process.paused)
+				return;
+			leave();
+			pthread_mutex_lock(&process.run_mutex);
+			while (process.paused)
+				pthread_cond_wait(&process.run_changed, &process.run_mutex);
+			pthread_mutex_unlock(&process.run_mutex);
+		}
+	}
+
+	void leave()
+	{
+		running = false;
+		if (process.paused) {
+			pthread_mutex_lock(&process.run_mutex);
+			pthread_cond_broadcast(&process.run_changed);
+			pthread_mutex_unlock(&process.run_mutex);
+		}
 	}
 };
 
@@ -306,8 +347,11 @@ darling_emu_arm64* darling_emu_arm64_create(darling_emu_arm64_process* process,
 	if (slot == process->cpus.end())
 		return nullptr;
 	try {
-		*slot = new darling_emu_arm64(*process, slot - process->cpus.begin(), *memory);
-		return *slot;
+		auto* const cpu = new darling_emu_arm64(*process, slot - process->cpus.begin(), *memory);
+		pthread_mutex_lock(&process->run_mutex);
+		*slot = cpu;
+		pthread_mutex_unlock(&process->run_mutex);
+		return cpu;
 	} catch (const std::bad_alloc&) {
 		return nullptr;
 	}
@@ -320,7 +364,10 @@ void darling_emu_arm64_destroy(darling_emu_arm64* cpu)
 	auto& process = cpu->process;
 	std::lock_guard lock(process.mutex);
 	process.monitor.ClearProcessor(cpu->id);
+	// A fork looks at the CPUs under run_mutex only while it waits for them.
+	pthread_mutex_lock(&process.run_mutex);
 	process.cpus[cpu->id] = nullptr;
+	pthread_mutex_unlock(&process.run_mutex);
 	delete cpu;
 }
 
@@ -343,7 +390,8 @@ void darling_emu_arm64_fork_prepare(darling_emu_arm64_process* process)
 	// A running CPU can enter VM callbacks. The VM's invalidation callback
 	// can take the CPU-list lock, so release it before waiting for the CPUs.
 	lock.unlock();
-	while (process->running)
+	const auto running = [](const darling_emu_arm64* cpu) { return cpu && cpu->running; };
+	while (std::any_of(process->cpus.begin(), process->cpus.end(), running))
 		pthread_cond_wait(&process->run_changed, &process->run_mutex);
 	pthread_mutex_unlock(&process->run_mutex);
 }
@@ -385,13 +433,7 @@ void darling_emu_arm64_fork_finish(darling_emu_arm64* survivor, bool child)
 
 darling_emu_arm64_exit darling_emu_arm64_run(darling_emu_arm64* cpu, darling_emu_arm64_state* state)
 {
-	auto& process = cpu->process;
-	pthread_mutex_lock(&process.run_mutex);
-	while (process.paused)
-		pthread_cond_wait(&process.run_changed, &process.run_mutex);
-	cpu->running = true;
-	++process.running;
-	pthread_mutex_unlock(&process.run_mutex);
+	cpu->enter();
 
 	auto& own = cpu->state;
 	auto& jit = *own.jit;
@@ -404,10 +446,13 @@ darling_emu_arm64_exit darling_emu_arm64_run(darling_emu_arm64* cpu, darling_emu
 	jit.SetPstate(state->pstate);
 	jit.SetFpcr(state->fpcr);
 	jit.SetFpsr(state->fpsr);
-	for (size_t i = 0; i < 31; ++i)
-		jit.SetRegister(i, state->x[i]);
-	for (size_t i = 0; i < 32; ++i)
-		jit.SetVector(i, {state->v[i][0], state->v[i][1]});
+	std::array<uint64_t, 31> registers;
+	std::array<A64::Vector, 32> vectors;
+	static_assert(sizeof(registers) == sizeof(state->x) && sizeof(vectors) == sizeof(state->v));
+	std::memcpy(&registers, state->x, sizeof(registers));
+	std::memcpy(&vectors, state->v, sizeof(vectors));
+	jit.SetRegisters(registers);
+	jit.SetVectors(vectors);
 
 	Dynarmic::HaltReason halt;
 	do {
@@ -422,17 +467,11 @@ darling_emu_arm64_exit darling_emu_arm64_run(darling_emu_arm64* cpu, darling_emu
 	state->fpsr = jit.GetFpsr();
 	state->tpidr = own.tpidr;
 	state->tpidrro = own.memory.tpidrro ? *own.memory.tpidrro : own.tpidrro;
-	const auto registers = jit.GetRegisters();
-	std::copy(registers.begin(), registers.end(), state->x);
-	for (size_t i = 0; i < 32; ++i) {
-		const auto value = jit.GetVector(i);
-		std::copy(value.begin(), value.end(), state->v[i]);
-	}
-	pthread_mutex_lock(&process.run_mutex);
-	cpu->running = false;
-	if (--process.running == 0 && process.paused)
-		pthread_cond_broadcast(&process.run_changed);
-	pthread_mutex_unlock(&process.run_mutex);
+	registers = jit.GetRegisters();
+	vectors = jit.GetVectors();
+	std::memcpy(state->x, &registers, sizeof(registers));
+	std::memcpy(state->v, &vectors, sizeof(vectors));
+	cpu->leave();
 	return own.event.value_or(darling_emu_arm64_exit{DARLING_EMU_ARM64_INTERRUPTED, 0, state->pc});
 }
 

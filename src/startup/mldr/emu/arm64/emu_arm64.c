@@ -132,6 +132,8 @@ static enum darling_emu_arm64_exchange exchange_guest(void* context, uint64_t ad
 	return emu_arm64_vm_exchange(&guest_vm, address, expected, replacement, size);
 }
 
+static bool read_clock(void* context, uint64_t address, uint64_t number, const uint64_t arguments[2], uint64_t* result);
+
 uintptr_t emu_arm64_setup_commpage(void)
 {
 	const uint8_t page_shift = 14; // Darwin ARM64 ABI uses 16 KiB guest pages.
@@ -312,7 +314,7 @@ static struct emu_arm64_thread* make_thread(bool tls)
 
 	const struct darling_emu_arm64_memory memory = {
 		.read = read_guest, .write = write_guest, .compare_exchange = exchange_guest,
-		.tpidrro = (const uint64_t*)thread->tsd_slot,
+		.tpidrro = (const uint64_t*)thread->tsd_slot, .supervisor_call = read_clock,
 	};
 	thread->cpu = create_cpu(process, &memory);
 	if (thread->cpu) {
@@ -1253,6 +1255,22 @@ static long file_getxattr(const uint64_t* x)
 	return result;
 }
 
+// Programs read clocks all the time. Leaving the translated code for that costs
+// several times as much as the read.
+static bool read_clock(void* context, uint64_t address, uint64_t number, const uint64_t arguments[2], uint64_t* result)
+{
+	(void)context;
+	// x8 is left over from the guest function where a callback returns.
+	if (number != 113 || address == (uintptr_t)&elfcalls->callback_return) // clock_gettime
+		return false;
+	struct timespec time;
+	if (clock_gettime((int)arguments[0], &time) != 0 ||
+		!emu_arm64_vm_write(&guest_vm, arguments[1], &time, sizeof(time)))
+		return false; // linux_syscall reports the error
+	*result = 0;
+	return true;
+}
+
 static long linux_syscall(struct darling_emu_arm64_state* state)
 {
 	// AArch64 Linux UAPI uses asm-generic/unistd.h. Arguments and result
@@ -1358,7 +1376,8 @@ static long linux_syscall(struct darling_emu_arm64_state* state)
 	}
 	case 113: { // clock_gettime (64-bit time)
 		struct timespec time;
-		long result = io_result(syscall(SYS_clock_gettime, (int)x[0], &time));
+		// The host's C library reads most clocks without a system call.
+		long result = io_result(clock_gettime((int)x[0], &time));
 		if (result == 0 && !emu_arm64_vm_write(&guest_vm, x[1], &time, sizeof(time)))
 			return -EFAULT;
 		return result;

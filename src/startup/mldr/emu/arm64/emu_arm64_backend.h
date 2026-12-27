@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define DARLING_EMU_ARM64_ABI_VERSION 7
+#define DARLING_EMU_ARM64_ABI_VERSION 8
 
 struct darling_emu_arm64;
 struct darling_emu_arm64_process;
@@ -65,6 +65,12 @@ struct darling_emu_arm64_memory {
 	// Optional kernel-owned word that TPIDRRO_EL0 reads. It must stay mapped
 	// for the lifetime of the CPU. Without it the register comes from the state.
 	const uint64_t* tpidrro;
+	// Optional. Answers `svc #0` at address without leaving the translated code:
+	// number is x8, and result becomes x0. It runs inside the CPU, so it must not
+	// block, change mappings or run guest code. Returning false leaves the call to
+	// the caller of darling_emu_arm64_run, as without this callback.
+	bool (*supervisor_call)(void* context, uint64_t address, uint64_t number,
+		const uint64_t arguments[2], uint64_t* result);
 };
 
 enum darling_emu_arm64_memory_mode {

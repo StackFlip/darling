@@ -182,7 +182,7 @@ struct direct {
 
 enum direct_entry {
 	D_LOAD = 0, D_STORE = 2, D_TPIDRRO = 4, D_EXCLUSIVE_ADD = 6, D_ATOMIC_ADD = 13, D_SPIN = 18, D_LOAD_PAIR = 20,
-	D_END = 23,
+	D_CALLS = 23, D_END = 27,
 };
 
 static const uint32_t direct_code[D_END] = {
@@ -209,6 +209,10 @@ static const uint32_t direct_code[D_END] = {
 	[D_LOAD_PAIR] = 0xa9400c40, // ldp x0, x3, [x2]
 	0x91000400, // add x0, x0, #1
 	0xd4000001, // svc #0
+	[D_CALLS] = 0xd4000001, // svc #0
+	0xd4000001, // svc #0
+	0x91000400, // add x0, x0, #1
+	0xd4000021, // svc #1
 };
 
 static bool direct_data(const struct direct* direct, uint64_t address, size_t size)
@@ -361,6 +365,97 @@ static void check_direct_interrupt(struct direct* direct, struct darling_emu_arm
 	CHECK(run.stop.reason == DARLING_EMU_ARM64_INTERRUPTED);
 }
 
+static bool answer_call(void* context, uint64_t address, uint64_t number, const uint64_t arguments[2], uint64_t* result)
+{
+	struct direct* direct = context;
+	if (number != 113 || address == direct_pc(direct, D_CALLS))
+		return false;
+	*result = arguments[0] + arguments[1];
+	return true;
+}
+
+// A call the callback answers does not stop the CPU, and changes x0 only.
+static void check_direct_calls(struct direct* direct, struct darling_emu_arm64_process* process)
+{
+	const struct darling_emu_arm64_memory memory = {direct, direct_read, direct_write, direct_exchange, NULL, answer_call};
+	struct darling_emu_arm64* cpu = darling_emu_arm64_create(process, &memory);
+	CHECK(cpu);
+	// Refused for the first address, then answered at the second; svc #1 is never offered.
+	struct darling_emu_arm64_state state = {.pc = direct_pc(direct, D_CALLS), .x = {40, 2, 7, [8] = 113}, .v = {[31] = {3, 4}}};
+	struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+	CHECK(stop.reason == DARLING_EMU_ARM64_SVC && stop.address == direct_pc(direct, D_CALLS));
+	CHECK(state.x[0] == 40 && state.pc == direct_pc(direct, D_CALLS + 1));
+	stop = darling_emu_arm64_run(cpu, &state);
+	CHECK(stop.reason == DARLING_EMU_ARM64_SVC && stop.immediate == 1 && stop.address == direct_pc(direct, D_CALLS + 3));
+	CHECK(state.x[0] == 43 && state.x[1] == 2 && state.x[2] == 7 && state.x[8] == 113);
+	CHECK(state.v[31][0] == 3 && state.v[31][1] == 4);
+	// Another number stops as before.
+	state = (struct darling_emu_arm64_state){.pc = direct_pc(direct, D_CALLS + 1), .x = {40, 2, [8] = 114}};
+	stop = darling_emu_arm64_run(cpu, &state);
+	CHECK(stop.immediate == 0 && stop.address == direct_pc(direct, D_CALLS + 1) && state.x[0] == 40);
+	darling_emu_arm64_destroy(cpu);
+}
+
+struct direct_churn {
+	struct direct* direct;
+	struct darling_emu_arm64_process* process;
+	const struct darling_emu_arm64_memory* memory;
+	atomic_bool done;
+	atomic_ulong runs;
+};
+
+static void* churn(void* context)
+{
+	struct direct_churn* churn = context;
+	while (!atomic_load(&churn->done)) {
+		struct darling_emu_arm64* cpu = darling_emu_arm64_create(churn->process, churn->memory);
+		if (!cpu)
+			continue; // the test uses more threads than the process has CPUs
+		for (int i = 0; i < 100; ++i) {
+			struct darling_emu_arm64_state state = {.pc = direct_pc(churn->direct, D_ATOMIC_ADD),
+				.x = {[2] = (uintptr_t)churn->direct->data, [3] = 1}};
+			while (darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_INTERRUPTED)
+				;
+			atomic_fetch_add(&churn->runs, 1);
+		}
+		darling_emu_arm64_destroy(cpu);
+	}
+	return NULL;
+}
+
+// No CPU runs while a fork holds the process, however often they enter, leave, come and go.
+static void check_direct_pause(struct direct* direct)
+{
+	enum { THREADS = 6, FORKS = 400 };
+	const struct darling_emu_arm64_memory memory = {direct, direct_read, direct_write, direct_exchange, NULL};
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(THREADS, DARLING_EMU_ARM64_MEMORY_DIRECT);
+	CHECK(process);
+	struct darling_emu_arm64* own = darling_emu_arm64_create(process, &memory);
+	CHECK(own);
+	check_direct_calls(direct, process);
+	*direct->data = 0;
+	struct direct_churn state = {.direct = direct, .process = process, .memory = &memory};
+	pthread_t threads[THREADS];
+	for (int i = 0; i < THREADS; ++i)
+		CHECK(pthread_create(&threads[i], NULL, churn, &state) == 0);
+	for (int i = 0; i < FORKS; ++i) {
+		darling_emu_arm64_fork_prepare(process);
+		darling_emu_arm64_fork_lock(process);
+		const uint64_t before = __atomic_load_n(direct->data, __ATOMIC_SEQ_CST);
+		usleep(20);
+		CHECK(__atomic_load_n(direct->data, __ATOMIC_SEQ_CST) == before);
+		darling_emu_arm64_fork_finish(own, false);
+		usleep(100);
+	}
+	atomic_store(&state.done, true);
+	for (int i = 0; i < THREADS; ++i)
+		CHECK(pthread_join(threads[i], NULL) == 0);
+	// Interrupted runs continued where they stopped, so nothing is lost or repeated.
+	CHECK(atomic_load(&state.runs) != 0 && *direct->data == atomic_load(&state.runs));
+	darling_emu_arm64_destroy(own);
+	darling_emu_arm64_destroy_process(process);
+}
+
 static void check_direct_fork(struct direct* direct, struct darling_emu_arm64_process* process,
 	struct darling_emu_arm64* cpus[2])
 {
@@ -441,6 +536,7 @@ static void test_direct(void)
 		CHECK(darling_emu_arm64_run(cpus[i], &state).reason == DARLING_EMU_ARM64_SVC && state.x[0] == 9);
 	}
 	check_direct_fork(&direct, process, cpus);
+	check_direct_pause(&direct);
 
 	darling_emu_arm64_destroy(cpus[0]);
 	darling_emu_arm64_destroy(cpus[1]);
