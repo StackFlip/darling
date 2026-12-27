@@ -18,6 +18,9 @@ target_compile_definitions(fmt::fmt INTERFACE FMT_HEADER_ONLY=1)
 # Keep imported include directories in their native compiler search order.
 set(CMAKE_NO_SYSTEM_FROM_IMPORTED ON)
 add_subdirectory("${DYNARMIC_SOURCE_DIR}" dynarmic EXCLUDE_FROM_ALL)
+# Darling's release flags keep assert(). Dynarmic takes NDEBUG as "no debug checks": without it, every translated block
+# also goes through its verifier and every use of a value looks up its type.
+target_compile_definitions(dynarmic PUBLIC $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 
 add_library(darling-dynarmic SHARED darling_dynarmic.cpp)
 target_compile_features(darling-dynarmic PRIVATE cxx_std_20)

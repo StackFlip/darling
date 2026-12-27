@@ -182,8 +182,15 @@ struct direct {
 
 enum direct_entry {
 	D_LOAD = 0, D_STORE = 2, D_TPIDRRO = 4, D_EXCLUSIVE_ADD = 6, D_ATOMIC_ADD = 13, D_SPIN = 18, D_LOAD_PAIR = 20,
-	D_CALLS = 23, D_END = 27,
+	D_CALLS = 23, D_REPLACED = 27, D_REPLACED_SIZE = 10, D_REPLACED_COUNT = 9,
+	D_END = D_REPLACED + D_REPLACED_COUNT * D_REPLACED_SIZE,
 };
+
+// Registers written before a memory access and again after it
+#define REPLACED(access) \
+	0xd2800020 /* mov x0, #1 */, 0x6f07e7e0 /* movi v0.2d, #-1 */, 0xd10043ff /* sub sp, sp, #16 */, \
+	0xf100007f /* cmp x3, #0 */, access, 0xd2800040 /* mov x0, #2 */, 0x6f00e400 /* movi v0.2d, #0 */, \
+	0x910043ff /* add sp, sp, #16 */, 0xf100047f /* cmp x3, #1 */, 0xd4000001 /* svc #0 */
 
 static const uint32_t direct_code[D_END] = {
 	[D_LOAD] = 0xf9400040, // ldr x0, [x2]
@@ -213,6 +220,15 @@ static const uint32_t direct_code[D_END] = {
 	0xd4000001, // svc #0
 	0x91000400, // add x0, x0, #1
 	0xd4000021, // svc #1
+	[D_REPLACED] = REPLACED(0xf9400041), // ldr x1, [x2]
+	REPLACED(0xf9000041), // str x1, [x2]
+	REPLACED(0xf8240041), // ldadd x4, x1, [x2]
+	REPLACED(0xc85f7c41), // ldxr x1, [x2]
+	REPLACED(0x00000000), // ldset x4, x1, [x2]
+	REPLACED(0x00000000), // cas x4, x1, [x2]
+	REPLACED(0x00000000), // casp x4, x5, x6, x7, [x2]
+	REPLACED(0x00000000), // swp x4, x1, [x2]
+	REPLACED(0x00000000), // ldsmaxb w4, w1, [x2]
 };
 
 static bool direct_data(const struct direct* direct, uint64_t address, size_t size)
@@ -349,6 +365,30 @@ static void check_direct_faults(struct direct* direct, struct darling_emu_arm64*
 	CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_READ_FAULT);
 	CHECK(state.pc == direct_pc(direct, D_LOAD_PAIR));
 	CHECK(atomic_load(&direct->data_callbacks) != 0);
+}
+
+// A signal handler reads the registers of the instruction that faulted. A write that a later one in the same block
+// replaces must still be there, and the later one must not.
+static void check_direct_fault_registers(struct direct* direct, struct darling_emu_arm64* cpu)
+{
+	enum { ZERO_CARRY = 0x60000000, NEGATIVE = 0x80000000, FLAGS = 0xf0000000 };
+	for (unsigned int i = 0; i < D_REPLACED_COUNT; ++i) {
+		const unsigned int entry = D_REPLACED + i * D_REPLACED_SIZE;
+		const struct darling_emu_arm64_state start = {.pc = direct_pc(direct, entry), .sp = 0x1000,
+			.x = {9, 6, (uintptr_t)direct->closed}, .v = {{9, 9}}};
+		struct darling_emu_arm64_state state = start;
+		struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+		CHECK(stop.reason == DARLING_EMU_ARM64_READ_FAULT || stop.reason == DARLING_EMU_ARM64_WRITE_FAULT);
+		CHECK(state.pc == direct_pc(direct, entry + 4) && state.x[0] == 1 && state.x[1] == 6);
+		CHECK(state.v[0][0] == UINT64_MAX && state.v[0][1] == UINT64_MAX);
+		CHECK(state.sp == 0x1000 - 16 && (state.pstate & FLAGS) == ZERO_CARRY);
+
+		state = start;
+		state.x[2] = (uintptr_t)direct->data;
+		stop = darling_emu_arm64_run(cpu, &state);
+		CHECK(stop.reason == DARLING_EMU_ARM64_SVC && state.x[0] == 2);
+		CHECK(state.v[0][0] == 0 && state.sp == 0x1000 && (state.pstate & FLAGS) == NEGATIVE);
+	}
 }
 
 static void check_direct_interrupt(struct direct* direct, struct darling_emu_arm64* cpu)
@@ -524,6 +564,7 @@ static void test_direct(void)
 	check_direct_counter(&direct, cpus, D_ATOMIC_ADD);
 	CHECK(atomic_load(&direct.data_callbacks) == 0);
 	check_direct_faults(&direct, cpus[0]);
+	check_direct_fault_registers(&direct, cpus[0]);
 	check_direct_tags(&direct, cpus[0]);
 	check_direct_interrupt(&direct, cpus[1]);
 
