@@ -222,6 +222,14 @@ static void invalidate(struct emu_arm64_vm* vm, uintptr_t addr, size_t size)
 		vm->invalidate(vm->context, addr, size);
 }
 
+static void changed(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int prot, int fd, off_t offset)
+{
+	if (vm->mapped)
+		vm->mapped(vm->context, addr, size, prot, fd, offset);
+	else
+		invalidate(vm, addr, size);
+}
+
 static void* map_aligned(uintptr_t addr, size_t size, int prot, int flags, int fd, off_t offset)
 {
 	const size_t alignment = EMU_ARM64_PAGE_SIZE;
@@ -351,7 +359,7 @@ static long map_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int
 	const uintptr_t start = (uintptr_t)mapped;
 	replace(vm, start, start + size, prot, true);
 	if (fixed)
-		invalidate(vm, start, size);
+		changed(vm, start, size, prot, (flags & MAP_ANONYMOUS) ? -1 : fd, offset);
 	return (long)start;
 }
 
@@ -369,7 +377,7 @@ static long protect_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size,
 	split_region(vm, end);
 	for (size_t i = first_overlap(vm, addr); i < vm->count && vm->regions[i].start < end; ++i)
 		vm->regions[i].prot = prot;
-	invalidate(vm, addr, size);
+	changed(vm, addr, size, prot, -1, 0);
 	return 0;
 }
 
@@ -482,7 +490,7 @@ static long unmap_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, u
 		if (munmap((void*)start, limit - start) < 0)
 			return -errno;
 		replace(vm, start, limit, PROT_NONE, false);
-		invalidate(vm, start, limit - start);
+		changed(vm, start, limit - start, PROT_NONE, -1, 0);
 		addr = limit;
 	}
 	return 0;

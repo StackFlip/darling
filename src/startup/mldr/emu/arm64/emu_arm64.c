@@ -49,6 +49,9 @@
 #undef PRIVATE
 
 #define BACKEND_LIB "libdarling-dynarmic.so"
+// Where programs look for the translations of the dyld shared cache. An installation
+// that has them puts the folder, or a link to it, here.
+#define SHARED_CACHE_FOLDER INSTALL_PREFIX "/libexec/darling/arm64-shared-cache"
 
 // The instruction sets that the translator implements, as Linux ARM64 AT_HWCAP bits and as Darwin commpage bits.
 // They describe the backend, not the x86 host, so both lists change only together with it. FHM,
@@ -108,6 +111,9 @@ static __typeof__(darling_emu_arm64_run)* run_cpu;
 static __typeof__(darling_emu_arm64_interrupt)* interrupt_cpu;
 static __typeof__(darling_emu_arm64_destroy)* destroy_cpu;
 static __typeof__(darling_emu_arm64_invalidate)* invalidate_cpu;
+static __typeof__(darling_emu_arm64_mapped)* mapped_cpu;
+static __typeof__(darling_emu_arm64_use_shared_cache)* use_shared_cache;
+static __typeof__(darling_emu_arm64_translate_shared_cache)* translate_shared_cache;
 static __typeof__(darling_emu_arm64_fork_prepare)* prepare_cpu_fork;
 static __typeof__(darling_emu_arm64_fork_lock)* lock_cpu_fork;
 static __typeof__(darling_emu_arm64_fork_finish)* finish_cpu_fork;
@@ -1560,6 +1566,11 @@ static void invalidate_code(void* context, uint64_t address, size_t size)
 	invalidate_cpu(context, address, size);
 }
 
+static void changed_mapping(void* context, uint64_t address, size_t size, int prot, int fd, int64_t offset)
+{
+	mapped_cpu(context, address, size, prot, fd, offset);
+}
+
 #ifdef DARLING_EMU_ARM64_LINKED_BACKEND
 // A static loader cannot dlopen the backend: glibc gives the libraries a static
 // program loads a second copy of its thread-local storage state, so the first
@@ -1571,6 +1582,9 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 	interrupt_cpu = darling_emu_arm64_interrupt;
 	destroy_cpu = darling_emu_arm64_destroy;
 	invalidate_cpu = darling_emu_arm64_invalidate;
+	mapped_cpu = darling_emu_arm64_mapped;
+	use_shared_cache = darling_emu_arm64_use_shared_cache;
+	translate_shared_cache = darling_emu_arm64_translate_shared_cache;
 	prepare_cpu_fork = darling_emu_arm64_fork_prepare;
 	lock_cpu_fork = darling_emu_arm64_fork_lock;
 	finish_cpu_fork = darling_emu_arm64_fork_finish;
@@ -1591,11 +1605,15 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 	interrupt_cpu = dlsym(backend, "darling_emu_arm64_interrupt");
 	destroy_cpu = dlsym(backend, "darling_emu_arm64_destroy");
 	invalidate_cpu = dlsym(backend, "darling_emu_arm64_invalidate");
+	mapped_cpu = dlsym(backend, "darling_emu_arm64_mapped");
+	use_shared_cache = dlsym(backend, "darling_emu_arm64_use_shared_cache");
+	translate_shared_cache = dlsym(backend, "darling_emu_arm64_translate_shared_cache");
 	prepare_cpu_fork = dlsym(backend, "darling_emu_arm64_fork_prepare");
 	lock_cpu_fork = dlsym(backend, "darling_emu_arm64_fork_lock");
 	finish_cpu_fork = dlsym(backend, "darling_emu_arm64_fork_finish");
 	if (!version || version() != DARLING_EMU_ARM64_ABI_VERSION ||
 		!create_process || !create_cpu || !run_cpu || !interrupt_cpu || !destroy_cpu || !invalidate_cpu ||
+		!mapped_cpu || !use_shared_cache || !translate_shared_cache ||
 		!prepare_cpu_fork || !lock_cpu_fork || !finish_cpu_fork) {
 		fprintf(stderr, "mldr: %s needs ARM64 backend ABI %u\n", BACKEND_LIB, DARLING_EMU_ARM64_ABI_VERSION);
 		exit(1);
@@ -1604,9 +1622,16 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 }
 #endif
 
+bool emu_arm64_translate_shared_cache(const char* folder)
+{
+	resolve_backend();
+	return translate_shared_cache(folder ? folder : SHARED_CACHE_FOLDER);
+}
+
 static void load_backend(void)
 {
 	__typeof__(darling_emu_arm64_create_process)* const create_process = resolve_backend();
+	use_shared_cache(SHARED_CACHE_FOLDER);
 
 	// Dynarmic fixes the size of its shared reservation table when it
 	// constructs the process. A full table makes pthread creation fail.
@@ -1617,6 +1642,7 @@ static void load_backend(void)
 	}
 	guest_vm.context = process;
 	guest_vm.invalidate = invalidate_code;
+	guest_vm.mapped = changed_mapping;
 }
 
 static bool deliver_signal(struct emu_arm64_thread* thread, struct darling_emu_arm64_state* state,

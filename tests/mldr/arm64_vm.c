@@ -535,6 +535,53 @@ static void test_owned_memory(size_t page)
 	emu_arm64_vm_destroy(&vm);
 }
 
+struct mapping {
+	unsigned count;
+	uint64_t address;
+	size_t size;
+	int prot, fd;
+	int64_t offset;
+};
+
+static void record_mapping(void* context, uint64_t address, size_t size, int prot, int fd, int64_t offset)
+{
+	struct mapping* event = context;
+	*event = (struct mapping){event->count + 1, address, size, prot, fd, offset};
+}
+
+static bool last_mapping(const struct mapping* event, unsigned count, uintptr_t address, size_t size, int prot,
+	int fd, int64_t offset)
+{
+	return event->count == count && event->address == address && event->size == size && event->prot == prot &&
+		event->fd == fd && event->offset == offset;
+}
+
+// What an address range holds now is reported instead of its invalidation.
+static void test_mapping_reports(size_t page)
+{
+	struct mapping event = {0};
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	vm.mapped = record_mapping;
+	vm.context = &event;
+	const int fd = memfd_create("code", MFD_CLOEXEC);
+	CHECK(fd >= 0 && ftruncate(fd, 4 * page) == 0);
+	const long mapped = emu_arm64_vm_map(&vm, 0, 4 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(mapped > 0 && event.count == 0);
+	const uintptr_t addr = (uintptr_t)mapped;
+	const int code = PROT_READ | PROT_EXEC;
+	CHECK(emu_arm64_vm_map(&vm, addr + page, page, code, MAP_PRIVATE | MAP_FIXED, fd, 2 * page) == (long)(addr + page));
+	CHECK(last_mapping(&event, 1, addr + page, page, code, fd, 2 * page));
+	CHECK(emu_arm64_vm_protect(&vm, addr + page, page, PROT_READ) == 0);
+	CHECK(last_mapping(&event, 2, addr + page, page, PROT_READ, -1, 0));
+	// An anonymous mapping ignores the file.
+	CHECK(emu_arm64_vm_map(&vm, addr + page, page, code, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, fd, 0) == (long)(addr + page));
+	CHECK(last_mapping(&event, 3, addr + page, page, code, -1, 0));
+	CHECK(emu_arm64_vm_unmap(&vm, addr, 4 * page) == 0);
+	CHECK(event.prot == PROT_NONE && event.fd == -1);
+	CHECK(close(fd) == 0);
+	emu_arm64_vm_destroy(&vm);
+}
+
 int main(void)
 {
 	test_guest_pages();
@@ -591,5 +638,6 @@ int main(void)
 	test_fork_advice(page);
 	test_write_protected_by_userfaultfd();
 	test_owned_memory(page);
+	test_mapping_reports(page);
 	return 0;
 }

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define DARLING_EMU_ARM64_ABI_VERSION 8
+#define DARLING_EMU_ARM64_ABI_VERSION 9
 
 struct darling_emu_arm64;
 struct darling_emu_arm64_process;
@@ -85,6 +85,16 @@ enum darling_emu_arm64_memory_mode {
 };
 
 uint32_t darling_emu_arm64_abi_version(void);
+
+// Processes created from now on in the direct memory mode take translations of the
+// dyld shared cache from this folder, if it has any that suit this backend and this
+// computer. They also add the blocks that they translate themselves to its recording,
+// if it has one. The guest must then report its mappings, see darling_emu_arm64_mapped.
+void darling_emu_arm64_use_shared_cache(const char* folder);
+// Translates the recorded blocks of the cache in this folder. Call it in a process
+// that has no guest. Returns false after printing the reason.
+bool darling_emu_arm64_translate_shared_cache(const char* folder);
+
 // A process owns the reservation monitor and the list of CPU translation
 // caches. Destroy its CPUs before destroying the process.
 struct darling_emu_arm64_process* darling_emu_arm64_create_process(size_t cpu_limit,
@@ -111,6 +121,11 @@ void darling_emu_arm64_fork_finish(struct darling_emu_arm64* survivor, bool chil
 struct darling_emu_arm64_exit darling_emu_arm64_run(struct darling_emu_arm64* cpu,
 	struct darling_emu_arm64_state* state);
 void darling_emu_arm64_invalidate(struct darling_emu_arm64_process* process, uint64_t address, size_t size);
+// Says what an address range holds now, instead of darling_emu_arm64_invalidate: the
+// file fd at offset, or something else if fd is -1. Translations of the shared cache
+// stay valid while the guest maps the cache where they expect it.
+void darling_emu_arm64_mapped(struct darling_emu_arm64_process* process, uint64_t address, size_t size,
+	int prot, int fd, int64_t offset);
 
 #ifdef __cplusplus
 }

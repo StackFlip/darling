@@ -46,6 +46,9 @@ struct emu_arm64_vm {
 	uintptr_t next_anonymous;
 	uint64_t next_owner;
 	void (*invalidate)(void* context, uint64_t address, size_t size);
+	// Optional. Replaces `invalidate` when it is known what the range holds now: the file
+	// fd at offset, or without a file (fd is -1) something else.
+	void (*mapped)(void* context, uint64_t address, size_t size, int prot, int fd, int64_t offset);
 	void* context;
 };
 

@@ -4,18 +4,29 @@
  */
 
 #include "emu_arm64_backend.h"
+#include "arm64_shared_cache.h"
 
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <ctime>
+#include <dirent.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <link.h>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <pthread.h>
+#include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include <dynarmic/interface/A64/a64.h>
@@ -29,6 +40,13 @@ constexpr uint32_t counter_frequency = 1000000000;
 constexpr size_t instruction_cache_line = 64;
 constexpr size_t user_address_bits = 47;
 constexpr size_t shared_code_size = size_t{1} << 30;
+// Translations of the shared cache may use this much, so that programs have room for their own.
+constexpr size_t shared_cache_code_limit = shared_code_size / 4 * 3;
+// Translated code contains the addresses of the callbacks and of the code cache. Programs
+// can only share it if both are the same in all of them. Darwin programs get addresses
+// near the top of the address space or where they ask for them, which is not here.
+constexpr uint64_t callbacks_address = UINT64_C(0x100000000000);
+constexpr uint64_t code_cache_address = callbacks_address + (UINT64_C(1) << 21);
 constexpr auto interrupt_halt = Dynarmic::HaltReason::UserDefined2;
 
 // AArch64 kernels ignore the top byte of the data addresses of user space (TCR_EL1.TBI0), so programs
@@ -243,13 +261,81 @@ A64::UserConfig config_for(Callbacks& callbacks, Dynarmic::ExclusiveMonitor& mon
 	return config;
 }
 
+// The callbacks have no state of their own, so one object serves all processes.
+Callbacks& shared_callbacks()
+{
+	static Callbacks& callbacks = *[] {
+		void* const page = mmap(reinterpret_cast<void*>(callbacks_address), sizeof(Callbacks), PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+		return page == MAP_FAILED ? new Callbacks : new (page) Callbacks;
+	}();
+	return callbacks;
+}
+
+std::shared_ptr<A64::Jit::SharedCode> make_shared_code(const A64::UserConfig& config)
+{
+	if (!config.shared_translations)
+		return nullptr;
+	A64::Jit::SetCodeCacheAddress(code_cache_address);
+	return A64::Jit::MakeSharedCode(config);
+}
+
+// Another build of this backend, or another set of CPU features, makes other code. Returns
+// 0 if the build has no ID.
+uint64_t backend_id()
+{
+	static const uint64_t id = [] {
+		uint64_t hash = 0;
+		dl_iterate_phdr([](dl_phdr_info* info, size_t, void* result) {
+			const auto here = reinterpret_cast<uintptr_t>(&make_shared_code);
+			const ElfW(Phdr)* const headers = info->dlpi_phdr;
+			if (std::none_of(headers, headers + info->dlpi_phnum, [&](const ElfW(Phdr)& header) {
+				return header.p_type == PT_LOAD && here - (info->dlpi_addr + header.p_vaddr) < header.p_memsz;
+			}))
+				return 0;
+			for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+				if (headers[i].p_type != PT_NOTE)
+					continue;
+				const char* at = reinterpret_cast<const char*>(info->dlpi_addr + headers[i].p_vaddr);
+				const char* const end = at + headers[i].p_memsz;
+				while (end - at >= static_cast<ptrdiff_t>(sizeof(ElfW(Nhdr)))) {
+					ElfW(Nhdr) note;
+					std::memcpy(&note, at, sizeof(note));
+					const char* const name = at + sizeof(note);
+					const char* const bytes = name + ((note.n_namesz + 3) & ~3u);
+					if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 && !std::memcmp(name, "GNU", 4)) {
+						uint64_t hash = UINT64_C(0xcbf29ce484222325) ^ A64::Jit::HostFeatures();
+						for (size_t j = 0; j < note.n_descsz; ++j)
+							hash = (hash ^ static_cast<uint8_t>(bytes[j])) * UINT64_C(0x100000001b3);
+						*static_cast<uint64_t*>(result) = hash;
+						return 1;
+					}
+					at = bytes + ((note.n_descsz + 3) & ~3u);
+				}
+			}
+			return 1;
+		}, &hash);
+		return hash;
+	}();
+	return id;
+}
+
+std::string shared_cache_folder;
+
+std::string translations_path(const std::string& folder) { return folder + "/translations"; }
+
 } // namespace
 
 struct darling_emu_arm64_process {
 	Dynarmic::ExclusiveMonitor monitor;
-	Callbacks callbacks;
+	Callbacks& callbacks = shared_callbacks();
 	const A64::UserConfig config;
 	const std::shared_ptr<A64::Jit::SharedCode> shared;
+	std::optional<darling_arm64::SharedCache> cache;
+	darling_arm64::BlockRecorder recorder;
+	// What the program has at the addresses of cache->code, if translations of it are loaded.
+	enum class Code { Nothing, Cache, Other };
+	std::vector<Code> cache_code;
 	std::vector<darling_emu_arm64*> cpus;
 	std::mutex mutex;
 	pthread_mutex_t run_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -258,7 +344,68 @@ struct darling_emu_arm64_process {
 
 	darling_emu_arm64_process(size_t limit, darling_emu_arm64_memory_mode mode)
 		: monitor(limit), config(config_for(callbacks, monitor, mode)),
-		shared(config.shared_translations ? A64::Jit::MakeSharedCode(config) : nullptr), cpus(limit) {}
+		shared(make_shared_code(config)), cpus(limit) {}
+
+	size_t load_translations(const std::string& folder, A64::Jit::SharedImage image)
+	{
+		if (!backend_id())
+			return 0;
+		const size_t blocks = A64::Jit::LoadPersistentCache(*shared, translations_path(folder), cache->uuid.data(),
+			backend_id(), cache->start(), cache->end(), image);
+		if (blocks)
+			cache_code.assign(cache->code.size(), Code::Nothing);
+		return blocks;
+	}
+
+	// Loads the translations before the program maps the cache: they must be the first
+	// code in the code cache.
+	void use_shared_cache(const std::string& folder)
+	{
+		if (!shared || folder.empty())
+			return;
+		cache.emplace(folder);
+		if (cache->code.empty())
+			return;
+		load_translations(folder, A64::Jit::SharedImage::Published);
+		if (recorder.open(folder, *cache)) {
+			A64::Jit::SetTranslationObserver(*shared, [](void* context, uint64_t pc, uint64_t block) {
+				auto& process = *static_cast<darling_emu_arm64_process*>(context);
+				if (pc >= process.cache->start() && pc < process.cache->end())
+					process.recorder.add(block);
+			}, this);
+		}
+	}
+
+	// The caller holds `mutex`.
+	void invalidate(uint64_t address, size_t size);
+	void changed(uint64_t address, size_t size, int prot, int fd, int64_t offset)
+	{
+		const uint64_t end = address + size;
+		for (size_t i = 0; i < cache_code.size(); ++i) {
+			const auto& code = cache->code[i];
+			if (cache_code[i] == Code::Other || end <= code.start || address >= code.end)
+				continue;
+			struct stat file;
+			const bool same = fd >= 0 && prot == (PROT_READ | PROT_EXEC) && fstat(fd, &file) == 0 &&
+				file.st_dev == code.device && file.st_ino == code.inode &&
+				offset - static_cast<int64_t>(address) == code.offset - static_cast<int64_t>(code.start);
+			if (same) {
+				cache_code[i] = Code::Cache;
+			} else if (cache_code[i] == Code::Cache || (prot & PROT_EXEC)) {
+				// A block may begin before the changed addresses. This is rare, so drop them all.
+				invalidate(code.start, code.end - code.start);
+				cache_code[i] = Code::Other;
+			}
+			// Otherwise the program reserves the addresses. No code has run there yet.
+
+			if (address < code.start)
+				changed(address, code.start - address, prot, fd, offset);
+			if (end > code.end)
+				changed(code.end, end - code.end, prot, fd, offset + (code.end - address));
+			return;
+		}
+		invalidate(address, size);
+	}
 
 	~darling_emu_arm64_process()
 	{
@@ -316,6 +463,18 @@ struct darling_emu_arm64 {
 	}
 };
 
+void darling_emu_arm64_process::invalidate(uint64_t address, size_t size)
+{
+	if (shared) {
+		A64::Jit::InvalidateSharedCacheRange(*shared, address, size);
+		return;
+	}
+	for (auto* cpu : cpus) {
+		if (cpu)
+			cpu->state.jit->InvalidateCacheRange(address, size);
+	}
+}
+
 uint32_t darling_emu_arm64_abi_version(void)
 {
 	return DARLING_EMU_ARM64_ABI_VERSION;
@@ -326,7 +485,9 @@ darling_emu_arm64_process* darling_emu_arm64_create_process(size_t cpu_limit, da
 	if (!cpu_limit || cpu_limit > std::vector<darling_emu_arm64*>{}.max_size())
 		return nullptr;
 	try {
-		return new darling_emu_arm64_process(cpu_limit, mode);
+		auto process = std::make_unique<darling_emu_arm64_process>(cpu_limit, mode);
+		process->use_shared_cache(shared_cache_folder);
+		return process.release();
 	} catch (const std::exception&) {
 		return nullptr;
 	}
@@ -480,11 +641,151 @@ void darling_emu_arm64_invalidate(darling_emu_arm64_process* process, uint64_t a
 	if (!size)
 		return;
 	std::lock_guard lock(process->mutex);
-	for (auto* cpu : process->cpus) {
-		if (!cpu)
-			continue;
-		cpu->state.jit->InvalidateCacheRange(address, size);
-		if (process->shared)
-			break; // one shared cache
+	// The range may still hold the same code, but nothing says so.
+	process->changed(address, size, PROT_EXEC, -1, 0);
+}
+
+void darling_emu_arm64_mapped(darling_emu_arm64_process* process, uint64_t address, size_t size,
+	int prot, int fd, int64_t offset)
+{
+	if (!size)
+		return;
+	std::lock_guard lock(process->mutex);
+	process->changed(address, size, prot, fd, offset);
+}
+
+void darling_emu_arm64_use_shared_cache(const char* folder)
+{
+	shared_cache_folder = folder ? folder : "";
+}
+
+namespace {
+
+// The code of the cache at its addresses, as programs map it.
+struct MappedCache {
+	explicit MappedCache(const darling_arm64::SharedCache& cache) : cache(cache)
+	{
+		for (const auto& code : cache.code) {
+			const int fd = open(code.path.c_str(), O_RDONLY | O_CLOEXEC);
+			void* const at = fd < 0 ? MAP_FAILED : mmap(reinterpret_cast<void*>(code.start), code.end - code.start,
+				PROT_READ, MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, code.offset);
+			if (fd >= 0)
+				close(fd);
+			if (at == MAP_FAILED)
+				return;
+			++mapped;
+		}
 	}
+	MappedCache(const MappedCache&) = delete;
+	MappedCache& operator=(const MappedCache&) = delete;
+	~MappedCache()
+	{
+		for (size_t i = 0; i < mapped; ++i)
+			munmap(reinterpret_cast<void*>(cache.code[i].start), cache.code[i].end - cache.code[i].start);
+	}
+
+	bool complete() const { return mapped == cache.code.size(); }
+
+	static bool read(void* context, uint64_t address, void* data, size_t size, bool)
+	{
+		for (const auto& code : static_cast<const MappedCache*>(context)->cache.code) {
+			if (address >= code.start && address < code.end && size <= code.end - address) {
+				std::memcpy(data, reinterpret_cast<const void*>(address), size);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	const darling_arm64::SharedCache& cache;
+	size_t mapped = 0;
+};
+
+void remove_translations(const std::string& folder)
+{
+	DIR* const directory = opendir(folder.c_str());
+	if (!directory)
+		return;
+	while (const dirent* entry = readdir(directory)) {
+		if (!std::strcmp(entry->d_name, "translations") || !std::strncmp(entry->d_name, "translations.", 13))
+			unlinkat(dirfd(directory), entry->d_name, 0);
+	}
+	closedir(directory);
+}
+
+const char* translate_shared_cache(const std::string& folder)
+{
+	const darling_arm64::SharedCache cache(folder);
+	if (cache.code.empty())
+		return "it has no arm64 shared cache";
+	if (!backend_id())
+		return "this loader has no build ID";
+	const auto blocks = darling_arm64::read_blocks(folder, cache);
+	if (blocks.empty())
+		return "no program has recorded blocks of this cache";
+	if (access((folder + "/recorded").c_str(), F_OK) != 0) {
+		darling_emu_arm64_process process(1, DARLING_EMU_ARM64_MEMORY_DIRECT);
+		process.cache.emplace(cache);
+		if (process.load_translations(folder, A64::Jit::SharedImage::Published)) {
+			std::printf("The arm64 shared cache is translated already\n");
+			return nullptr;
+		}
+	}
+	if (!darling_arm64::write_blocks(folder, cache, blocks))
+		return "cannot write the list of blocks";
+	remove_translations(folder);
+
+	size_t translated = 0;
+	{
+		const MappedCache mapped(cache);
+		if (!mapped.complete())
+			return "cannot map the cache";
+		auto process = std::make_unique<darling_emu_arm64_process>(1, DARLING_EMU_ARM64_MEMORY_DIRECT);
+		darling_emu_arm64_memory memory{};
+		memory.context = const_cast<MappedCache*>(&mapped);
+		memory.read = MappedCache::read;
+		memory.write = [](void*, uint64_t, const void*, size_t) { return false; };
+		memory.compare_exchange = [](void*, uint64_t, void*, const void*, size_t) { return DARLING_EMU_ARM64_EXCHANGE_FAULT; };
+		const auto cpu = std::make_unique<darling_emu_arm64>(*process, 0, memory);
+		current = &cpu->state;
+		for (; translated < blocks.size(); ++translated) {
+			if (A64::Jit::ChunkCodeEnd(*process->shared) > shared_cache_code_limit)
+				break;
+			cpu->state.jit->Pretranslate(blocks[translated]);
+		}
+		current = nullptr;
+		if (!A64::Jit::SavePersistentCache(*process->shared, translations_path(folder), cache.uuid.data(), backend_id(),
+				cache.start(), cache.end())) {
+			remove_translations(folder);
+			return "cannot save the translations";
+		}
+	}
+
+	// Load them once as a program does. This writes the files that programs map.
+	darling_emu_arm64_process process(1, DARLING_EMU_ARM64_MEMORY_DIRECT);
+	process.cache.emplace(cache);
+	const size_t loaded = process.load_translations(folder, A64::Jit::SharedImage::Publish);
+	if (!loaded) {
+		remove_translations(folder);
+		return "cannot load the saved translations";
+	}
+	A64::Jit::DiscardPublishedCode(translations_path(folder));
+	unlink((folder + "/recorded").c_str());
+	std::printf("Translated %zu of %zu blocks of the arm64 shared cache\n", loaded, blocks.size());
+	return nullptr;
+}
+
+} // namespace
+
+bool darling_emu_arm64_translate_shared_cache(const char* folder)
+{
+	const char* reason;
+	try {
+		reason = translate_shared_cache(folder);
+	} catch (const std::exception& error) {
+		reason = "out of memory";
+	}
+	if (reason)
+		std::fprintf(stderr, "mldr: cannot translate the shared cache in %s: %s\n", folder, reason);
+	return !reason;
 }
