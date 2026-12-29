@@ -26,6 +26,8 @@ void emu_arm64_note_image(uintptr_t start, size_t size, int fd, off_t offset);
 // Where the loader maps an emulated dyld (it has no address of its own), or 0 for anywhere.
 uintptr_t emu_arm64_dylinker_address(void);
 void emu_arm64_copy_arguments(struct load_results* lr);
+// Translates the shared cache in folder, or without one in the folder that programs use.
+bool emu_arm64_translate_shared_cache(const char* folder);
 void emu_arm64_start_main_thread(struct load_results* lr) __attribute__((noreturn));
 
 struct emu_arm64_thread;

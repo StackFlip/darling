@@ -51,6 +51,9 @@
 #undef PRIVATE
 
 #define BACKEND_LIB "libdarling-dynarmic.so"
+// Where programs look for the translations of the dyld shared cache. An installation
+// that has them puts the folder, or a link to it, here.
+#define SHARED_CACHE_FOLDER INSTALL_PREFIX "/libexec/darling/arm64-shared-cache"
 
 // The instruction sets that the translator implements, as Linux ARM64 AT_HWCAP bits and as Darwin commpage bits.
 // They describe the backend, not the x86 host, so both lists change only together with it. FHM,
@@ -117,6 +120,8 @@ static __typeof__(darling_emu_arm64_cache_open)* open_code_cache;
 static __typeof__(darling_emu_arm64_map_image)* map_code_image;
 static __typeof__(darling_emu_arm64_cache_save)* save_code_cache;
 static __typeof__(darling_emu_arm64_aot_open)* open_aot_store;
+static __typeof__(darling_emu_arm64_shared_cache_open)* open_shared_cache;
+static __typeof__(darling_emu_arm64_shared_cache_translate)* translate_shared_cache;
 
 // The loader's executable mappings (the main executable and dyld), reported to the backend once it is loaded.
 #define EARLY_IMAGES 8
@@ -1657,6 +1662,14 @@ uintptr_t emu_arm64_dylinker_address(void)
 	return translation_cache_enabled() || aot_enabled() ? 0x200000000000ULL : 0;
 }
 
+// Returns true if this process records what it translates (darling_emu_arm64_shared_cache_open).
+static bool open_shared_cache_translations(void)
+{
+	const int opened = aot_enabled() && open_shared_cache ? open_shared_cache(process, SHARED_CACHE_FOLDER) : -1;
+	aot_store_open = aot_store_open || opened >= 0;
+	return opened > 0;
+}
+
 static void open_aot_translations(const struct load_results* lr)
 {
 	if (!aot_enabled() || !lr->root_path || !open_aot_store)
@@ -1672,7 +1685,8 @@ static void open_aot_translations(const struct load_results* lr)
 static void open_translation_cache(const struct load_results* lr)
 {
 	open_aot_translations(lr);
-	if (!translation_cache_enabled() || !lr->root_path) {
+	const bool records = open_shared_cache_translations();
+	if (records || !translation_cache_enabled() || !lr->root_path) {
 		for (size_t i = 0; aot_store_open && i < early_image_count; i++)
 			map_code_image(process, &early_images[i]);
 		return;
@@ -1721,6 +1735,8 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 	map_code_image = darling_emu_arm64_map_image;
 	save_code_cache = darling_emu_arm64_cache_save;
 	open_aot_store = darling_emu_arm64_aot_open;
+	open_shared_cache = darling_emu_arm64_shared_cache_open;
+	translate_shared_cache = darling_emu_arm64_shared_cache_translate;
 	return darling_emu_arm64_create_process;
 }
 #else
@@ -1745,6 +1761,8 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 	map_code_image = dlsym(backend, "darling_emu_arm64_map_image");
 	save_code_cache = dlsym(backend, "darling_emu_arm64_cache_save");
 	open_aot_store = dlsym(backend, "darling_emu_arm64_aot_open");
+	open_shared_cache = dlsym(backend, "darling_emu_arm64_shared_cache_open");
+	translate_shared_cache = dlsym(backend, "darling_emu_arm64_shared_cache_translate");
 	if (!open_code_cache || !map_code_image || !save_code_cache || !version || version() != DARLING_EMU_ARM64_ABI_VERSION ||
 		!create_process || !create_cpu || !run_cpu || !interrupt_cpu || !destroy_cpu || !invalidate_cpu ||
 		!prepare_cpu_fork || !lock_cpu_fork || !finish_cpu_fork) {
@@ -1755,12 +1773,8 @@ static __typeof__(darling_emu_arm64_create_process)* resolve_backend(void)
 }
 #endif
 
-static void load_backend(void)
+static uint32_t process_flags(void)
 {
-	__typeof__(darling_emu_arm64_create_process)* const create_process = resolve_backend();
-
-	emu_arm64_signal_install_fault_handlers();
-
 	// Guest addresses are host addresses, and guest mappings carry their guest protections on the host
 	// (emu_arm64_vm.c), so translated loads and stores can go to memory directly. DARLING_ARM64_DIRECT_MEMORY=0
 	// sends every access through the VM callbacks instead.
@@ -1774,10 +1788,25 @@ static void load_backend(void)
 	const char* interpret = getenv("DARLING_ARM64_INTERPRET");
 	if (!interpret || strcmp(interpret, "0") != 0)
 		flags |= DARLING_EMU_ARM64_INTERPRET_COLD;
+	return flags;
+}
+
+bool emu_arm64_translate_shared_cache(const char* folder)
+{
+	resolve_backend();
+	emu_arm64_signal_install_fault_handlers();
+	return translate_shared_cache && translate_shared_cache(folder ? folder : SHARED_CACHE_FOLDER, process_flags());
+}
+
+static void load_backend(void)
+{
+	__typeof__(darling_emu_arm64_create_process)* const create_process = resolve_backend();
+
+	emu_arm64_signal_install_fault_handlers();
 
 	// Dynarmic fixes the size of its shared reservation table when it
 	// constructs the process. A full table makes pthread creation fail.
-	process = create_process(1024, flags, 0);
+	process = create_process(1024, process_flags(), 0);
 	if (!process) {
 		fputs("mldr: cannot create ARM64 process state\n", stderr);
 		exit(1);

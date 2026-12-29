@@ -16,7 +16,7 @@ extern "C" {
 
 // 11: CNTVCT_EL0 and CNTPCT_EL0 count CLOCK_MONOTONIC in mach time units (24 MHz), and CNTFRQ_EL0 says so.
 // 12: translations return through the host's stack; saved ones have another format.
-#define DARLING_EMU_ARM64_ABI_VERSION 12
+#define DARLING_EMU_ARM64_ABI_VERSION 13
 
 struct darling_emu_arm64;
 struct darling_emu_arm64_process;
@@ -208,6 +208,17 @@ struct darling_emu_arm64_aot_region {
 long darling_emu_arm64_aot_translate(struct darling_emu_arm64* cpu, const struct darling_emu_arm64_image* image,
 	uint64_t code_start, uint64_t code_end, const uint64_t* seeds, size_t seed_count,
 	struct darling_emu_arm64_aot_region* region, const char* directory);
+
+// Translations of a dyld shared cache, in the folder with the arm64 cache files (arm64_shared_cache.h). They are made
+// from the blocks that programs recorded, and loaded like those of a library.
+//
+// Call it like darling_emu_arm64_aot_open. Returns 0 if the process can use translations from the folder, 1 if it also
+// records the blocks of the cache that it translates itself, or -1 if it can do neither. A process that records should
+// not open a cache of its own (darling_emu_arm64_cache_open): blocks from there would not be recorded.
+int darling_emu_arm64_shared_cache_open(struct darling_emu_arm64_process* process, const char* folder);
+// Translates the recorded blocks, in a process that has no guest. flags are those of the processes that will use the
+// translations. Returns false after printing the reason.
+bool darling_emu_arm64_shared_cache_translate(const char* folder, uint32_t flags);
 
 #ifdef __cplusplus
 }

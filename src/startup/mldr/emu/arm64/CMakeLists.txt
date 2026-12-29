@@ -35,7 +35,7 @@ foreach (lang C CXX)
 	endforeach()
 endforeach()
 
-add_library(darling-dynarmic SHARED darling_dynarmic.cpp)
+add_library(darling-dynarmic SHARED darling_dynarmic.cpp arm64_shared_cache.cpp)
 target_compile_features(darling-dynarmic PRIVATE cxx_std_20)
 target_compile_definitions(darling-dynarmic PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 target_link_libraries(darling-dynarmic PRIVATE dynarmic)
@@ -47,7 +47,7 @@ set_property(TARGET darling-dynarmic APPEND PROPERTY LINK_DEPENDS "${backend_exp
 install(TARGETS darling-dynarmic DESTINATION libexec/darling/lib)
 
 # The static loader links the same backend in; see resolve_backend in emu_arm64.c.
-add_library(darling-dynarmic-linked STATIC darling_dynarmic.cpp)
+add_library(darling-dynarmic-linked STATIC darling_dynarmic.cpp arm64_shared_cache.cpp)
 target_compile_features(darling-dynarmic-linked PRIVATE cxx_std_20)
 target_compile_definitions(darling-dynarmic-linked PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 target_link_libraries(darling-dynarmic-linked PRIVATE dynarmic)
@@ -73,6 +73,12 @@ target_include_directories(mldr_dynarmic_simd_test PRIVATE "${CMAKE_CURRENT_SOUR
 target_link_libraries(mldr_dynarmic_simd_test PRIVATE darling-dynarmic m)
 add_test(NAME mldr_dynarmic_simd COMMAND mldr_dynarmic_simd_test)
 set_tests_properties(mldr_dynarmic_simd PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:darling-dynarmic>")
+
+add_executable(mldr_arm64_shared_cache_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_shared_cache.c")
+target_include_directories(mldr_arm64_shared_cache_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(mldr_arm64_shared_cache_test PRIVATE darling-dynarmic)
+add_test(NAME mldr_arm64_shared_cache COMMAND mldr_arm64_shared_cache_test)
+set_tests_properties(mldr_arm64_shared_cache PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:darling-dynarmic>")
 
 add_executable(mldr_arm64_vm_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_vm.c" emu_arm64_host_syscall.c emu_arm64_vm.c)
 target_include_directories(mldr_arm64_vm_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

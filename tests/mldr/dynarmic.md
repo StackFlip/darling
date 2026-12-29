@@ -9,8 +9,8 @@ dependencies.
 git submodule update --init --recursive src/external/dynarmic
 cmake -S . -B build -DWITH_DYNARMIC=ON -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON
 cmake --build build --target mldr mldr_dynarmic_test mldr_dynarmic_simd_test mldr_dynarmic_shared_test \
-  mldr_arm64_vm_test mldr_arm64_syscall_test mldr_arm64_host_syscall_test mldr_rpc_arch_test
-ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|dynarmic_shared|arm64_vm|arm64_syscall|arm64_host_syscall|rpc_arch)$' --output-on-failure
+  mldr_arm64_shared_cache_test mldr_arm64_vm_test mldr_arm64_syscall_test mldr_arm64_host_syscall_test mldr_rpc_arch_test
+ctest --test-dir build -R 'mldr_(dynarmic|dynarmic_simd|dynarmic_shared|arm64_shared_cache|arm64_vm|arm64_syscall|arm64_host_syscall|rpc_arch)$' --output-on-failure
 ```
 
 `mldr_dynarmic_simd` compares the half-precision and the rounding doubling
@@ -416,6 +416,24 @@ functions, runs it again in a forked child, and rewrites a function in its own
 `__TEXT` (made writable, written, flushed) which must then run as rewritten.
 It prints `PASS` and exits 0 in its first run and in later runs, which use
 the saved translations.
+
+## Translations of the dyld shared cache
+
+Programs can share translations of the dyld shared cache instead of making their
+own. The folder `libexec/darling/arm64-shared-cache` of the installation, or a
+link there, holds the arm64 cache files.
+
+1. Create an empty file `recorded` in the folder and run some programs. Each adds
+   the blocks of the cache that it translates.
+2. Run `mldr --translate-arm64-shared-cache`, or add a folder to the command. It
+   translates the recorded blocks, writes one `translations.*.aot` file for each
+   cache file with code, and removes `recorded`.
+
+Programs then only read the folder. The translations fit one build of the loader,
+one shared cache and one set of CPU features. Without a match, programs translate
+the code themselves. Repeat step 2 after an update of the loader: the file `blocks`
+keeps the list. A new recording adds to it. Repeat both steps for a new cache.
+The `mldr_arm64_shared_cache` CTest does this with a small cache.
 
 ## Ahead-of-time translations
 

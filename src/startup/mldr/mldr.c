@@ -254,6 +254,11 @@ int main(int argc, char** argv, char** envp)
 	const char* external_guest;
 	cpu_type_t forced_arch;
 
+#if DARLING_EMU_GUEST_ARM64
+	if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "--translate-arm64-shared-cache"))
+		return emu_arm64_translate_shared_cache(argv[2]) ? 0 : 1;
+#endif
+
 	mldr_load_results.kernfd = -1;
 	mldr_load_results.main_image_fd = -1;
 	mldr_load_results.argc = argc;

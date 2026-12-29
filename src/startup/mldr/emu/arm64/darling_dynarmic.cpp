@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "arm64_shared_cache.h"
 #include "emu_arm64_backend.h"
 
 #include <cstdint>
@@ -238,9 +239,11 @@ struct darling_emu_arm64;
 
 namespace {
 
-// Ahead-of-time translations of libraries (one file per library, darling_emu_arm64_aot_open).
+// Ahead-of-time translations of libraries and of the dyld shared cache (one file per library or cache file,
+// darling_emu_arm64_aot_open and darling_emu_arm64_shared_cache_open).
 struct aot_store {
-	std::string directory;
+	// What the paths of the files start with, for each place that has some.
+	std::vector<std::string> prefixes;
 	uint64_t build_id = 0;
 	uint64_t config_hash = 0;
 	struct entry {
@@ -450,6 +453,9 @@ struct darling_emu_arm64_process {
 	std::unique_ptr<persistent_cache> cache;
 	// Ahead-of-time translations, once opened (shared translations only).
 	std::unique_ptr<aot_store> aot;
+	// The dyld shared cache whose blocks this process records, if it does.
+	std::optional<darling_arm64::SharedCache> recorded_cache;
+	darling_arm64::BlockRecorder recorder;
 	// Counts the changes that may have changed guest code (invalidate_all, darling_emu_arm64_map_image): instructions
 	// a CPU copied before the last one are read again (darling_emu_arm64::fetch).
 	std::atomic<uint64_t> code_generation{0};
@@ -1304,21 +1310,21 @@ void aot_key(const aot_file_header& header, uint8_t key[16])
 	std::memcpy(key + 8, &second, 8);
 }
 
-std::string aot_path(const std::string& directory, const darling_emu_arm64_image& image)
+std::string aot_path(const std::string& prefix, const darling_emu_arm64_image& image)
 {
 	char name[64];
 	int n = 0;
 	for (uint8_t b : image.uuid)
 		n += std::snprintf(name + n, sizeof(name) - n, "%02x", b);
 	std::snprintf(name + n, sizeof(name) - n, "-%x%s", image.cputype, aot_suffix);
-	return directory + "/" + name;
+	return prefix + name;
 }
 
 // Loads the library's region when the store has one made for this mapping. Called with the store's lock.
-bool aot_load(darling_emu_arm64_process& process, aot_store& aot, const darling_emu_arm64_image& image,
-	aot_file_header& loaded)
+bool aot_load(darling_emu_arm64_process& process, aot_store& aot, const std::string& prefix,
+	const darling_emu_arm64_image& image, aot_file_header& loaded)
 {
-	const int fd = open(aot_path(aot.directory, image).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	const int fd = open(aot_path(prefix, image).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (fd < 0)
 		return false;
 	struct stat st;
@@ -1357,12 +1363,33 @@ void aot_map(darling_emu_arm64_process& process, const darling_emu_arm64_image& 
 	std::memcpy(id.data() + 16, &image.cputype, 4);
 	std::lock_guard lock(aot.mutex);
 	auto [it, fresh] = aot.seen.try_emplace(id);
-	if (fresh)
-		it->second.loaded = aot_load(process, aot, image, it->second.header);
+	if (fresh) {
+		it->second.loaded = std::any_of(aot.prefixes.begin(), aot.prefixes.end(), [&, entry = &it->second](const auto& prefix) {
+			return aot_load(process, aot, prefix, image, entry->header);
+		});
+	}
 	const auto& header = it->second.header;
 	// The library's code is mapped where its translations were made: they are used from now on.
 	if (it->second.loaded && same_mapping(header.image, image))
 		aot.activated += A64::Jit::ActivateCachedRange(*process.code, header.code_start, header.code_end);
+}
+
+// The store of the process, or null when it cannot have one.
+aot_store* open_aot_store(darling_emu_arm64_process& process)
+{
+	if (process.aot)
+		return process.aot.get();
+	if (!process.code || !backend_build_id())
+		return nullptr;
+	uint64_t area = 0, pool_begin = 0, pool_end = 0;
+	A64::Jit::ImageAreaLayout(*process.code, area, pool_begin, pool_end);
+	if (!area)
+		return nullptr;
+	auto aot = std::make_unique<aot_store>();
+	aot->build_id = backend_build_id();
+	aot->config_hash = config_hash(process.config(), process.flags);
+	process.aot = std::move(aot);
+	return process.aot.get();
 }
 
 } // namespace
@@ -1379,19 +1406,12 @@ void darling_emu_arm64_map_image(darling_emu_arm64_process* process, const darli
 
 long darling_emu_arm64_aot_open(darling_emu_arm64_process* process, const char* directory)
 {
-	if (!process || !directory || !process->code || process->aot || !backend_build_id())
+	aot_store* const aot = process && directory ? open_aot_store(*process) : nullptr;
+	if (!aot)
 		return -1;
-	uint64_t area = 0, pool_begin = 0, pool_end = 0;
-	A64::Jit::ImageAreaLayout(*process->code, area, pool_begin, pool_end);
-	if (!area)
-		return -1;
-	auto aot = std::make_unique<aot_store>();
 	char name[32];
 	std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(backend_build_id()));
-	aot->directory = std::string(directory) + "/" + name;
-	aot->build_id = backend_build_id();
-	aot->config_hash = config_hash(process->config(), process->flags);
-	process->aot = std::move(aot);
+	aot->prefixes.push_back(std::string(directory) + "/" + name + "/");
 	return 0;
 }
 
@@ -1421,12 +1441,13 @@ void darling_emu_arm64_aot_layout(darling_emu_arm64_process* process, uint64_t* 
 		A64::Jit::ImageAreaLayout(*process->code, *area_size, *pool_begin, *pool_end);
 }
 
-long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_arm64_image* image,
-	uint64_t code_start, uint64_t code_end, const uint64_t* seeds, size_t seed_count,
-	darling_emu_arm64_aot_region* region, const char* directory)
+namespace {
+
+// Translates seeds, and with `follow` what they lead to, and writes the file at the path that prefix gives.
+long translate_region(darling_emu_arm64* cpu, const darling_emu_arm64_image* image, uint64_t code_start,
+	uint64_t code_end, std::span<const uint64_t> seeds, bool follow, darling_emu_arm64_aot_region* region,
+	const std::string& prefix)
 {
-	if (!cpu || !image || !region || !directory || code_start >= code_end || !backend_build_id())
-		return -1;
 	auto& process = cpu->process;
 	if (!process.code || process.running ||
 		!A64::Jit::BeginImageRegion(*process.code, region->region_offset, region->region_size, region->pool_offset,
@@ -1436,9 +1457,10 @@ long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_a
 	running_cpu = cpu;
 	// Every seed and every block a translation leads to directly (branch targets, return addresses after calls)
 	// within the library's code, at the FPCR processes start with (0: the location descriptor is the address).
-	std::vector<uint64_t> work(seeds, seeds + seed_count);
-	std::reverse(work.begin(), work.end());
-	std::unordered_set<uint64_t> queued(work.begin(), work.end());
+	std::vector<uint64_t> work(seeds.rbegin(), seeds.rend());
+	std::unordered_set<uint64_t> queued;
+	if (follow)
+		queued.insert(work.begin(), work.end());
 	std::vector<uint64_t> successors;
 	long translated = 0;
 	bool failed = false;
@@ -1446,13 +1468,13 @@ long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_a
 	while (!work.empty()) {
 		if (A64::Jit::ImageRegionUsed(*process.code) + aot_region_margin > region->region_size)
 			break;
-		const uint64_t pc = work.back();
+		const uint64_t location = work.back(), pc = location & pc_mask;
 		work.pop_back();
 		if (pc < code_start || pc >= code_end || pc % 4)
 			continue;
 		successors.clear();
 		try {
-			if (cpu->jit.PretranslateCollect(pc, successors))
+			if (cpu->jit.PretranslateCollect(location, successors))
 				translated++;
 		} catch (const std::exception&) {
 			// The region's constant pool slice is full: the translation stopped half way.
@@ -1460,6 +1482,8 @@ long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_a
 			break;
 		}
 		cpu->event.reset();
+		if (!follow)
+			continue;
 		for (uint64_t next : successors) {
 			next &= pc_mask;
 			if (next >= code_start && next < code_end && queued.insert(next).second)
@@ -1482,11 +1506,7 @@ long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_a
 		header.code_end = code_end;
 		uint8_t key[16];
 		aot_key(header, key);
-		char name[32];
-		std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(backend_build_id()));
-		const std::string sub = std::string(directory) + "/" + name;
-		mkdir(sub.c_str(), 0755);
-		const std::string path = aot_path(sub, *image);
+		const std::string path = aot_path(prefix, *image);
 		const std::string temporary = path + ".tmp." + std::to_string(getpid());
 		const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
 		FILE* file = fd >= 0 ? fdopen(fd, "wb") : nullptr;
@@ -1510,6 +1530,222 @@ long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_a
 	}
 	A64::Jit::EndImageRegion(*process.code);
 	return result;
+}
+
+} // namespace
+
+long darling_emu_arm64_aot_translate(darling_emu_arm64* cpu, const darling_emu_arm64_image* image,
+	uint64_t code_start, uint64_t code_end, const uint64_t* seeds, size_t seed_count,
+	darling_emu_arm64_aot_region* region, const char* directory)
+{
+	if (!cpu || !image || !region || !directory || code_start >= code_end || !backend_build_id())
+		return -1;
+	char name[32];
+	std::snprintf(name, sizeof(name), "/%016llx", static_cast<unsigned long long>(backend_build_id()));
+	const std::string sub = std::string(directory) + name;
+	mkdir(sub.c_str(), 0755);
+	return translate_region(cpu, image, code_start, code_end, {seeds, seed_count}, true, region, sub + "/");
+}
+
+namespace {
+
+constexpr char shared_cache_prefix[] = "translations.";
+
+// The mapping that a program reports for this code.
+darling_emu_arm64_image image_of(const darling_arm64::CacheCode& code)
+{
+	darling_emu_arm64_image image{};
+	image.address = code.start;
+	image.size = code.end - code.start;
+	std::memcpy(image.uuid, code.uuid.data(), sizeof(image.uuid));
+	image.cputype = 0x0100000c; // CPU_TYPE_ARM64, and the subtype CPU_SUBTYPE_ARM64_ALL
+	image.file_offset = static_cast<uint64_t>(code.offset);
+	image.inode = code.status.st_ino;
+	image.file_size = static_cast<uint64_t>(code.status.st_size);
+	image.mtime_sec = code.status.st_mtim.tv_sec;
+	image.mtime_nsec = code.status.st_mtim.tv_nsec;
+	return image;
+}
+
+// The code of the cache at its addresses, as programs map it.
+struct MappedCache {
+	explicit MappedCache(const darling_arm64::SharedCache& cache) : cache(cache)
+	{
+		for (const auto& code : cache.code) {
+			const int fd = open(code.path.c_str(), O_RDONLY | O_CLOEXEC);
+			void* const at = fd < 0 ? MAP_FAILED : mmap(reinterpret_cast<void*>(code.start), code.end - code.start,
+				PROT_READ, MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, code.offset);
+			if (fd >= 0)
+				close(fd);
+			if (at == MAP_FAILED)
+				return;
+			++mapped;
+		}
+	}
+	MappedCache(const MappedCache&) = delete;
+	MappedCache& operator=(const MappedCache&) = delete;
+	~MappedCache()
+	{
+		for (size_t i = 0; i < mapped; ++i)
+			munmap(reinterpret_cast<void*>(cache.code[i].start), cache.code[i].end - cache.code[i].start);
+	}
+
+	bool complete() const { return mapped == cache.code.size(); }
+
+	static bool read(void* context, uint64_t address, void* data, size_t size, bool)
+	{
+		for (const auto& code : static_cast<const MappedCache*>(context)->cache.code) {
+			if (address >= code.start && address < code.end && size <= code.end - address) {
+				std::memcpy(data, reinterpret_cast<const void*>(address), size);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	const darling_arm64::SharedCache& cache;
+	size_t mapped = 0;
+};
+
+void remove_translations(const std::string& folder)
+{
+	DIR* const directory = opendir(folder.c_str());
+	if (!directory)
+		return;
+	while (const dirent* entry = readdir(directory)) {
+		// Older loaders also wrote "translations".
+		if (!std::strncmp(entry->d_name, shared_cache_prefix, sizeof(shared_cache_prefix) - 2))
+			unlinkat(dirfd(directory), entry->d_name, 0);
+	}
+	closedir(directory);
+}
+
+using process_pointer = std::unique_ptr<darling_emu_arm64_process, decltype(&darling_emu_arm64_destroy_process)>;
+
+process_pointer create_translator(uint32_t flags)
+{
+	return {darling_emu_arm64_create_process(1, flags, 0), darling_emu_arm64_destroy_process};
+}
+
+// The blocks that lie in this code. They are sorted by address, but code of another mode comes later.
+std::vector<uint64_t> blocks_in(const std::vector<uint64_t>& blocks, const darling_arm64::CacheCode& code)
+{
+	constexpr uint64_t pc_mask = (uint64_t{1} << 56) - 1;
+	std::vector<uint64_t> found;
+	std::copy_if(blocks.begin(), blocks.end(), std::back_inserter(found), [&](uint64_t block) {
+		return (block & pc_mask) >= code.start && (block & pc_mask) < code.end;
+	});
+	return found;
+}
+
+// Whether a program can load the translations of all these blocks.
+bool have_translations(const std::string& folder, const darling_arm64::SharedCache& cache,
+	const std::vector<uint64_t>& blocks, uint32_t flags)
+{
+	const auto process = create_translator(flags);
+	if (!process || darling_emu_arm64_shared_cache_open(process.get(), folder.c_str()) < 0)
+		return false;
+	uint64_t files = 0;
+	for (const auto& code : cache.code) {
+		const auto image = image_of(code);
+		files += !blocks_in(blocks, code).empty();
+		darling_emu_arm64_map_image(process.get(), &image);
+	}
+	return files && process->aot->regions == files;
+}
+
+const char* translate_shared_cache(const std::string& folder, uint32_t flags)
+{
+	const darling_arm64::SharedCache cache(folder);
+	if (cache.code.empty())
+		return "it has no arm64 shared cache";
+	if (!backend_build_id())
+		return "this loader has no build ID";
+	const auto blocks = darling_arm64::read_blocks(folder, cache);
+	if (blocks.empty())
+		return "no program has recorded blocks of this cache";
+	if (access((folder + "/recorded").c_str(), F_OK) != 0 && have_translations(folder, cache, blocks, flags)) {
+		std::printf("The arm64 shared cache is translated already\n");
+		return nullptr;
+	}
+	if (!darling_arm64::write_blocks(folder, cache, blocks))
+		return "cannot write the list of blocks";
+	remove_translations(folder);
+
+	const MappedCache mapped(cache);
+	if (!mapped.complete())
+		return "cannot map the cache";
+	const auto process = create_translator(flags);
+	darling_emu_arm64_memory memory{};
+	memory.context = const_cast<MappedCache*>(&mapped);
+	memory.read = MappedCache::read;
+	memory.write = [](void*, uint64_t, const void*, size_t) { return false; };
+	memory.compare_exchange = [](void*, uint64_t, void*, const void*, size_t) { return DARLING_EMU_ARM64_EXCHANGE_FAULT; };
+	const std::unique_ptr<darling_emu_arm64, decltype(&darling_emu_arm64_destroy)> cpu(
+		darling_emu_arm64_create(process.get(), &memory), darling_emu_arm64_destroy);
+	uint64_t area = 0, pool = 0, pool_end = 0;
+	if (cpu && process->code)
+		A64::Jit::ImageAreaLayout(*process->code, area, pool, pool_end);
+	if (!area)
+		return "programs do not share translations here";
+	uint64_t used = 0;
+	size_t files = 0;
+	for (const auto& code : cache.code) {
+		const auto seeds = blocks_in(blocks, code);
+		if (seeds.empty())
+			continue;
+		const auto image = image_of(code);
+		darling_emu_arm64_aot_region region{used, area - used, pool, pool_end - pool, 0, 0, 0, 0};
+		if (translate_region(cpu.get(), &image, code.start, code.end, seeds, false, &region, folder + "/" + shared_cache_prefix) < 0) {
+			remove_translations(folder);
+			return "cannot save the translations";
+		}
+		++files;
+		std::printf("Translated %llu of %zu blocks of %s: %llu MiB\n", static_cast<unsigned long long>(region.blocks),
+			seeds.size(), code.path.c_str(), static_cast<unsigned long long>(region.file_size >> 20));
+		used = std::min((used + region.region_used + 0xffff) & ~uint64_t{0xffff}, area);
+		pool = std::min((pool + region.pool_used + 15) & ~uint64_t{15}, pool_end);
+	}
+	if (!files)
+		return "no recorded block lies in its code";
+	unlink((folder + "/recorded").c_str());
+	return nullptr;
+}
+
+} // namespace
+
+int darling_emu_arm64_shared_cache_open(darling_emu_arm64_process* process, const char* folder)
+{
+	if (!process || !folder)
+		return -1;
+	const std::string path = folder;
+	darling_arm64::SharedCache cache(path);
+	aot_store* const aot = cache.code.empty() ? nullptr : open_aot_store(*process);
+	if (!aot)
+		return -1;
+	aot->prefixes.push_back(path + "/" + shared_cache_prefix);
+	if (!process->recorder.open(path, cache))
+		return 0;
+	process->recorded_cache.emplace(std::move(cache));
+	A64::Jit::SetTranslationObserver(*process->code, [](void* context, uint64_t pc, uint64_t block) {
+		auto& process = *static_cast<darling_emu_arm64_process*>(context);
+		if (pc >= process.recorded_cache->start() && pc < process.recorded_cache->end())
+			process.recorder.add(block);
+	}, process);
+	return 1;
+}
+
+bool darling_emu_arm64_shared_cache_translate(const char* folder, uint32_t flags)
+{
+	const char* reason;
+	try {
+		reason = translate_shared_cache(folder, flags);
+	} catch (const std::exception& error) {
+		reason = "out of memory";
+	}
+	if (reason)
+		std::fprintf(stderr, "mldr: cannot translate the shared cache in %s: %s\n", folder, reason);
+	return !reason;
 }
 
 void darling_emu_arm64_cache_save(darling_emu_arm64_process* process)
