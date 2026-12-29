@@ -56,11 +56,10 @@ bool emu_arm64_signal_get_action(int signum, struct emu_arm64_sigaction* action)
 long emu_arm64_signal_suspend(struct emu_arm64_vm* vm, struct emu_arm64_signals* thread,
 	uintptr_t mask_address, size_t mask_size, struct emu_arm64_sigaction* action, siginfo_t* info);
 void emu_arm64_signal_fatal(int signum) __attribute__((noreturn));
-// Takes over the fault signals from the backend, which installed its handlers
-// when the first CPU was created. Call it before running guest code.
-void emu_arm64_signal_init(void);
-// Applies the default action of a signal the guest does not handle.
+// The default action of a signal the guest left at SIG_DFL.
 void emu_arm64_signal_default(int signum);
+// Installs the host handlers for SIGSEGV and SIGBUS. Call once, before the first CPU exists.
+void emu_arm64_signal_install_fault_handlers(void);
 
 long emu_arm64_signal_stack(struct emu_arm64_vm* vm, struct emu_arm64_sigstack* stack,
 	uintptr_t sp, uintptr_t new_stack, uintptr_t old_stack);

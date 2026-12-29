@@ -1,11 +1,17 @@
 #import "UIKitPrivate.h"
+#import "UIButtonPrivate.h"
 #import <Foundation/NSValue.h>
+#import "UIKitNibCoding.h"
 
 @implementation UIButton {
 	NSMutableDictionary<NSNumber *, UIImage *> *_uiImages;
 	UILabel *_titleLabel;
 	UIImageView *_imageView;
 }
+
+static BOOL allowsUnsupportedMacIdiomBehavior;
++ (void)_setAllowsUnsupportedMacIdiomBehavior:(BOOL)allows { allowsUnsupportedMacIdiomBehavior = allows; }
++ (BOOL)_allowsUnsupportedMacIdiomBehavior { return allowsUnsupportedMacIdiomBehavior; }
 
 - (instancetype)initWithFrame:(CGRect)frame
 {
@@ -25,7 +31,12 @@
 		_uiTitles = [[NSMutableDictionary alloc] init];
 		_uiTitleColors = [[NSMutableDictionary alloc] init];
 		_uiImages = [[NSMutableDictionary alloc] init];
+		/* The type a button was made with in Interface Builder, which decides
+		 * its title color as for +buttonWithType:. */
+		_uiButtonType = [coder decodeIntegerForKey:@"UIButtonType"];
 	}
+	if (self != nil)
+		UINibDecodeButton(self, coder);
 	return self;
 }
 
@@ -106,6 +117,10 @@
 	if (_titleLabel == nil) {
 		_titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
 		[_titleLabel setTextAlignment:NSTextAlignmentCenter];
+		/* The defaults of a button without a configuration; what an
+		 * application then sets on the label stays. */
+		[_titleLabel setFont:[UIFont systemFontOfSize:18]];
+		[_titleLabel setLineBreakMode:NSLineBreakByTruncatingMiddle];
 		[self addSubview:_titleLabel];
 		[self _updateContent];
 	}
@@ -134,19 +149,12 @@
 	return color;
 }
 
+- (UILabel *)_existingTitleLabel { return _titleLabel; }
+- (UIImageView *)_existingImageView { return _imageView; }
+
 - (void)_updateContent
 {
-	NSString *title = [self currentTitle];
-	if (title != nil || _titleLabel != nil) {
-		UILabel *label = [self titleLabel];
-		[label setText:title];
-		[label setTextColor:[self _titleColor]];
-	}
-	UIImage *image = [self currentImage];
-	if (image != nil || _imageView != nil)
-		[[self imageView] setImage:image];
-	[self invalidateIntrinsicContentSize];
-	[self setNeedsLayout];
+	_UIKitButtonUpdate(self);
 }
 
 - (void)setHighlighted:(BOOL)highlighted { [super setHighlighted:highlighted]; [self _updateContent]; }
@@ -156,9 +164,7 @@
 
 - (CGSize)intrinsicContentSize
 {
-	CGSize image = _imageView != nil && [_imageView image] != nil ? [[_imageView image] size] : CGSizeZero;
-	CGSize title = [[self currentTitle] length] > 0 ? [_titleLabel intrinsicContentSize] : CGSizeZero;
-	return CGSizeMake(image.width + title.width, MAX(image.height, title.height));
+	return _UIKitButtonSize(self);
 }
 
 - (CGSize)sizeThatFits:(CGSize)size
@@ -166,18 +172,18 @@
 	return [self intrinsicContentSize];
 }
 
-/* The image and the title side by side, centred in the button. */
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
-	CGRect bounds = [self bounds];
-	CGSize image = _imageView != nil && [_imageView image] != nil ? [[_imageView image] size] : CGSizeZero;
-	CGSize title = [[self currentTitle] length] > 0 ? [_titleLabel intrinsicContentSize] : CGSizeZero;
-	title.width = MIN(title.width, MAX(0, bounds.size.width - image.width));
-	CGFloat x = bounds.origin.x + floor((bounds.size.width - image.width - title.width) / 2);
-	CGFloat midY = CGRectGetMidY(bounds);
-	[_imageView setFrame:CGRectMake(x, floor(midY - image.height / 2), image.width, image.height)];
-	[_titleLabel setFrame:CGRectMake(x + image.width, floor(midY - title.height / 2), title.width, title.height)];
+	_UIKitButtonLayout(self);
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+{
+	BOOL wasInside = [self isTouchInside] || [self pointInside:[[touches anyObject] locationInView:self] withEvent:event];
+	[super touchesEnded:touches withEvent:event];
+	if (wasInside && [self isEnabled])
+		_UIKitButtonPrimaryAction(self);
 }
 
 @end

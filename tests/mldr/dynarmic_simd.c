@@ -552,8 +552,8 @@ static bool run_jscvt(struct darling_emu_arm64* cpu)
 int main(void)
 {
 	struct code code = {.words = {0, 0xd4000001 /* svc #0 */}};
-	const struct darling_emu_arm64_memory callbacks = {&code, read_code, write_none, exchange_none, NULL};
-	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(1, DARLING_EMU_ARM64_MEMORY_CALLBACKS);
+	const struct darling_emu_arm64_memory callbacks = {&code, read_code, write_none, exchange_none, 0, NULL};
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(1, 0, 0);
 	struct darling_emu_arm64* cpu = process ? darling_emu_arm64_create(process, &callbacks) : NULL;
 	if (!cpu)
 		return 1;

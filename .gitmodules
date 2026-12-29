@@ -108,7 +108,7 @@
 	url = https://github.com/darlinghq/darling-security.git
 [submodule "src/external/libxpc"]
 	path = src/external/libxpc
-	url = https://github.com/darlinghq/darling-libxpc.git
+	url = ../darling-libxpc.git
 [submodule "src/external/gnutar"]
 	path = src/external/gnutar
 	url = https://github.com/darlinghq/darling-gnutar.git
@@ -174,7 +174,7 @@
 	url = https://github.com/darlinghq/cctools-port.git
 [submodule "src/external/objc4"]
 	path = src/external/objc4
-	url = https://github.com/darlinghq/darling-objc4.git
+	url = ../darling-objc4.git
 [submodule "src/external/libplatform"]
 	path = src/external/libplatform
 	url = ../darling-libplatform.git
@@ -532,7 +532,7 @@
 	branch = master
 [submodule "src/external/dynarmic"]
 	path = src/external/dynarmic
-	url = https://github.com/darlinghq/dynarmic.git
+	url = ../dynarmic.git
 [submodule "src/external/unar"]
 	path = src/external/unar
 	url = https://github.com/darlinghq/darling-unar.git
@@ -562,3 +562,19 @@
 [submodule "src/external/fluidsynth"]
 	path = src/external/fluidsynth
 	url = https://github.com/darlinghq/fluidsynth.git
+[submodule "src/external/astc-encoder"]
+	path = src/external/astc-encoder
+	url = https://github.com/darlinghq/astc-encoder.git
+	branch = 5.x
+[submodule "src/external/highway"]
+	path = src/external/highway
+	url = https://github.com/darlinghq/darling-highway.git
+	branch = darling-v0.13.0
+[submodule "src/external/libjxl"]
+	path = src/external/libjxl
+	url = https://github.com/darlinghq/darling-libjxl.git
+	branch = darling-v0.13.0
+[submodule "src/external/skcms"]
+	path = src/external/skcms
+	url = https://github.com/darlinghq/darling-skcms.git
+	branch = darling-v0.13.0

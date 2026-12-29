@@ -442,6 +442,7 @@ static int map_x86_64_nr_to_arm64(uint64_t x86_nr)
 		case 301: return 263;
 		case 302: return 261;
 		case 303: return 264;
+		case 306: return 267;
 		case 309: return 168;
 		case 310: return 270;
 		case 311: return 271;
@@ -1670,6 +1671,15 @@ static long dispatch_syscall(struct emu_x86_64_state* state)
 					ret = open_flags_host_to_x86(ret);
 			}
 			break;
+		case 289: { // signalfd4(fd, mask, sigsetsize, flags)
+			uint64_t mask;
+			ret = a3 == sizeof(mask) ? emu_copy_from_guest(&mask, (const void*)(uintptr_t)a2, sizeof(mask)) : -EINVAL;
+			if (ret != 0)
+				break;
+			mask &= ~EMU_BACKEND_SIGNALS;
+			ret = raw_host_syscall(74, a1, (long)(uintptr_t)&mask, sizeof(mask), a4, 0, 0);
+			break;
+		}
 		case 85: // creat -> openat(AT_FDCWD, path, O_CREAT|O_WRONLY|O_TRUNC, mode)
 			ret = guest_host_syscall(56, AT_FDCWD, a1, O_CREAT | O_WRONLY | O_TRUNC, a2, 0, 0);
 			break;
