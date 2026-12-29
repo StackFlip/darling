@@ -129,16 +129,13 @@ static void end(struct guest guest)
 	munmap((void*)CACHE_ADDRESS, PAGE);
 }
 
-// Maps the code as dyld does: it reserves the addresses first.
-static void map_cache(struct guest guest, const char* name)
+static void map_file(struct guest guest, const char* name, uint64_t address)
 {
-	CHECK(mmap((void*)CACHE_ADDRESS, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED);
-	darling_emu_arm64_invalidate(guest.process, CACHE_ADDRESS, PAGE);
 	const int fd = open(in_folder(name), O_RDONLY | O_CLOEXEC);
 	CHECK(fd >= 0);
-	CHECK(mmap((void*)CACHE_ADDRESS, PAGE, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, PAGE) != MAP_FAILED);
+	CHECK(mmap((void*)address, PAGE, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, PAGE) != MAP_FAILED);
 	struct stat status;
-	struct darling_emu_arm64_image image = {.address = CACHE_ADDRESS, .size = PAGE, .cputype = 0x0100000c, .file_offset = PAGE};
+	struct darling_emu_arm64_image image = {.address = address, .size = PAGE, .cputype = 0x0100000c, .file_offset = PAGE};
 	CHECK(fstat(fd, &status) == 0 && pread(fd, image.uuid, sizeof(image.uuid), 0x58) == sizeof(image.uuid));
 	image.inode = status.st_ino;
 	image.file_size = (uint64_t)status.st_size;
@@ -146,6 +143,14 @@ static void map_cache(struct guest guest, const char* name)
 	image.mtime_nsec = status.st_mtim.tv_nsec;
 	darling_emu_arm64_map_image(guest.process, &image);
 	CHECK(close(fd) == 0);
+}
+
+// Maps the code as dyld does: it reserves the addresses first.
+static void map_cache(struct guest guest, const char* name)
+{
+	CHECK(mmap((void*)CACHE_ADDRESS, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED);
+	darling_emu_arm64_invalidate(guest.process, CACHE_ADDRESS, PAGE);
+	map_file(guest, name, CACHE_ADDRESS);
 }
 
 static struct darling_emu_arm64_state run(struct guest guest, unsigned int function)
@@ -191,6 +196,17 @@ static void check_loaded(void)
 	map_cache(guest, "dyld_sim_shared_cache_arm64");
 	check_results(guest);
 	check_fault(guest);
+	CHECK(fetches == 0);
+
+	// iOS's dyld looks at the file at another address before it maps the cache.
+	end(guest);
+	guest = begin();
+	void* const elsewhere = mmap(NULL, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(elsewhere != MAP_FAILED);
+	map_file(guest, "dyld_sim_shared_cache_arm64", (uintptr_t)elsewhere);
+	CHECK(munmap(elsewhere, PAGE) == 0);
+	map_cache(guest, "dyld_sim_shared_cache_arm64");
+	check_results(guest);
 	CHECK(fetches == 0);
 
 	// A change of the code drops the translations.

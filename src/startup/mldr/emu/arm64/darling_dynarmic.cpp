@@ -250,8 +250,9 @@ struct aot_store {
 		bool loaded = false;
 		aot_file_header header{};
 	};
-	// By UUID and CPU type: looked up once per process.
-	std::map<std::array<uint8_t, 20>, entry> seen;
+	// By UUID, CPU type and address: looked up once per process. A program may map a file at other addresses before the
+	// one its translations were made for, as iOS's dyld does with the shared cache.
+	std::map<std::array<uint8_t, 28>, entry> seen;
 	std::mutex mutex;
 	std::atomic<uint64_t> regions{0};
 	std::atomic<uint64_t> blocks{0};
@@ -1358,9 +1359,10 @@ void aot_map(darling_emu_arm64_process& process, const darling_emu_arm64_image& 
 	if (std::memcmp(image.uuid, no_uuid, sizeof(no_uuid)) == 0)
 		return;
 	auto& aot = *process.aot;
-	std::array<uint8_t, 20> id;
+	std::array<uint8_t, 28> id;
 	std::memcpy(id.data(), image.uuid, 16);
 	std::memcpy(id.data() + 16, &image.cputype, 4);
+	std::memcpy(id.data() + 20, &image.address, 8);
 	std::lock_guard lock(aot.mutex);
 	auto [it, fresh] = aot.seen.try_emplace(id);
 	if (fresh) {
