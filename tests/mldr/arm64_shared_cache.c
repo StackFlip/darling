@@ -236,7 +236,11 @@ int main(void)
 		const pid_t child = fork();
 		CHECK(child >= 0);
 		if (!child) {
+			// Another program with the same recording must not make this one wait.
+			alarm(20);
+			const struct guest other = begin();
 			record();
+			end(other);
 			_exit(0);
 		}
 		int status;

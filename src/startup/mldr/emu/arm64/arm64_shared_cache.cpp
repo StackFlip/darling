@@ -161,7 +161,8 @@ bool BlockRecorder::open(const std::string& folder, const SharedCache& cache)
 		return false;
 	}
 	header = found;
-	return true;
+	// The mapping keeps the file open, and with it the lock.
+	return flock(file.fd, LOCK_UN) == 0;
 }
 
 void BlockRecorder::add(uint64_t block)
