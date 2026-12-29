@@ -224,11 +224,11 @@ static const uint32_t direct_code[D_END] = {
 	REPLACED(0xf9000041), // str x1, [x2]
 	REPLACED(0xf8240041), // ldadd x4, x1, [x2]
 	REPLACED(0xc85f7c41), // ldxr x1, [x2]
-	REPLACED(0x00000000), // ldset x4, x1, [x2]
-	REPLACED(0x00000000), // cas x4, x1, [x2]
-	REPLACED(0x00000000), // casp x4, x5, x6, x7, [x2]
-	REPLACED(0x00000000), // swp x4, x1, [x2]
-	REPLACED(0x00000000), // ldsmaxb w4, w1, [x2]
+	REPLACED(0xf8243041), // ldset x4, x1, [x2]
+	REPLACED(0xc8a47c41), // cas x4, x1, [x2]
+	REPLACED(0x48247c46), // casp x4, x5, x6, x7, [x2]
+	REPLACED(0xf8248041), // swp x4, x1, [x2]
+	REPLACED(0x38244041), // ldsmaxb w4, w1, [x2]
 };
 
 static bool direct_data(const struct direct* direct, uint64_t address, size_t size)
