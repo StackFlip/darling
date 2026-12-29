@@ -81,6 +81,11 @@ target_link_options(mldr_arm64_vm_test PRIVATE -pthread)
 target_link_libraries(mldr_arm64_vm_test PRIVATE atomic)
 add_test(NAME mldr_arm64_vm COMMAND mldr_arm64_vm_test)
 
+add_executable(mldr_arm64_image_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_image.c" emu_arm64_image.c)
+target_include_directories(mldr_arm64_image_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(mldr_arm64_image_test PRIVATE _GNU_SOURCE)
+add_test(NAME mldr_arm64_image COMMAND mldr_arm64_image_test)
+
 add_executable(mldr_arm64_syscall_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_syscall.c" emu_arm64_host_syscall.c emu_arm64_syscall.c emu_arm64_vm.c)
 target_include_directories(mldr_arm64_syscall_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(mldr_arm64_syscall_test PRIVATE _GNU_SOURCE)

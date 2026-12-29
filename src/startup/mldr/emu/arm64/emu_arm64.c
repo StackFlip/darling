@@ -5,6 +5,7 @@
 
 #include "emu_arm64.h"
 #include "emu_arm64_backend.h"
+#include "emu_arm64_image.h"
 #include "emu_arm64_hostlib.h"
 #include "emu_arm64_signals.h"
 #include "emu_arm64_syscall.h"
@@ -124,52 +125,6 @@ static size_t early_image_count;
 static bool code_cache_open;
 static bool aot_store_open;
 
-// Describes an executable mapping of a file for the persistent translation cache: the file's identity, and the UUID
-// and CPU type of the Mach-O header at the start of the mapping (a mapping of an image's __TEXT starts with it).
-// False when the mapping has no such header with a UUID: its translations are never kept.
-static bool describe_image(uintptr_t start, size_t size, int fd, off_t offset, struct darling_emu_arm64_image* image)
-{
-	struct stat st;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
-		return false;
-	uint8_t buffer[16384];
-	const ssize_t length = pread(fd, buffer, sizeof(buffer), offset);
-	struct mach_header_64 header;
-	if (length < (ssize_t)sizeof(header))
-		return false;
-	memcpy(&header, buffer, sizeof(header));
-	if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
-		header.sizeofcmds > (size_t)length - sizeof(header))
-		return false;
-	memset(image, 0, sizeof(*image));
-	for (uint32_t i = 0, p = sizeof(header); i < header.ncmds && p + sizeof(struct load_command) <= sizeof(header) + header.sizeofcmds; i++) {
-		struct load_command lc;
-		memcpy(&lc, buffer + p, sizeof(lc));
-		if (lc.cmdsize < sizeof(lc) || lc.cmdsize > sizeof(header) + header.sizeofcmds - p)
-			return false;
-		if (lc.cmd == LC_UUID && lc.cmdsize >= sizeof(struct uuid_command)) {
-			struct uuid_command uuid;
-			memcpy(&uuid, buffer + p, sizeof(uuid));
-			memcpy(image->uuid, uuid.uuid, sizeof(image->uuid));
-			break;
-		}
-		p += lc.cmdsize;
-	}
-	static const uint8_t no_uuid[16];
-	if (memcmp(image->uuid, no_uuid, sizeof(no_uuid)) == 0)
-		return false;
-	image->address = start;
-	image->size = size;
-	image->cputype = (uint32_t)header.cputype;
-	image->cpusubtype = (uint32_t)header.cpusubtype;
-	image->file_offset = (uint64_t)offset;
-	image->inode = st.st_ino;
-	image->file_size = (uint64_t)st.st_size;
-	image->mtime_sec = st.st_mtim.tv_sec;
-	image->mtime_nsec = st.st_mtim.tv_nsec;
-	return true;
-}
-
 // The process ends: what it translated is kept for the next time the program runs.
 static void exit_process(int status) __attribute__((noreturn));
 static void exit_process(int status)
@@ -181,7 +136,7 @@ static void exit_process(int status)
 
 void emu_arm64_note_image(uintptr_t start, size_t size, int fd, off_t offset)
 {
-	if (early_image_count < EARLY_IMAGES && describe_image(start, size, fd, offset, &early_images[early_image_count]))
+	if (early_image_count < EARLY_IMAGES && emu_arm64_describe_image(start, size, fd, offset, &early_images[early_image_count]))
 		early_image_count++;
 }
 
@@ -1669,7 +1624,7 @@ static void invalidate_code(void* context, uint64_t address, size_t size)
 static void map_code(void* context, uint64_t address, size_t size, int fd, off_t offset)
 {
 	struct darling_emu_arm64_image image;
-	if ((code_cache_open || aot_store_open) && describe_image(address, size, fd, offset, &image))
+	if ((code_cache_open || aot_store_open) && emu_arm64_describe_image(address, size, fd, offset, &image))
 		map_code_image(context, &image);
 	else
 		invalidate_cpu(context, address, size);
