@@ -263,6 +263,13 @@ static int host_prot(int prot)
 	return (prot & PROT_EXEC) ? prot | PROT_READ : prot;
 }
 
+// Darwin makes every writable page readable as well. Programs count on it: they open a file for
+// both, map it only for writing, and read it back.
+static int darwin_prot(int prot)
+{
+	return (prot & PROT_WRITE) ? prot | PROT_READ : prot;
+}
+
 static bool valid_prot(int prot)
 {
 	return (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) == 0;
@@ -380,6 +387,7 @@ static long map_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size, int
 		return -EINVAL;
 	if (!reserve_regions(vm))
 		return -ENOMEM;
+	prot = darwin_prot(prot);
 
 	void* mapped;
 	if (fixed) {
@@ -415,6 +423,7 @@ static long protect_locked(struct emu_arm64_vm* vm, uintptr_t addr, size_t size,
 		return -EINVAL;
 	if (!access_locked(vm, addr, size, PROT_NONE) || !reserve_regions(vm))
 		return -ENOMEM;
+	prot = darwin_prot(prot);
 	cancel_waiters(vm, addr, size);
 	if (mprotect((void*)addr, size, host_prot(prot)) < 0)
 		return -errno;

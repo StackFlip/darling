@@ -526,6 +526,30 @@ static void test_owned_memory(size_t page)
 	emu_arm64_vm_destroy(&vm);
 }
 
+// Darwin lets a program read what it may write: a writable mapping is always readable.
+static void test_writable_is_readable(size_t page)
+{
+	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+	FILE* file = tmpfile();
+	CHECK(file && ftruncate(fileno(file), (off_t)page) == 0);
+	const long shared = emu_arm64_vm_map(&vm, 0, page, PROT_WRITE, MAP_SHARED, fileno(file), 0);
+	const long memory = emu_arm64_vm_map(&vm, 0, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(shared > 0 && memory > 0);
+	CHECK(emu_arm64_vm_protect(&vm, memory, page, PROT_WRITE) == 0);
+	const uintptr_t places[] = { (uintptr_t)shared, (uintptr_t)memory };
+	for (size_t i = 0; i < 2; ++i) {
+		char copy[4];
+		CHECK(emu_arm64_vm_write(&vm, places[i], "abc", 4));
+		CHECK(emu_arm64_vm_read(&vm, places[i], copy, 4, false) && memcmp(copy, "abc", 4) == 0);
+		CHECK(emu_arm64_vm_access(&vm, places[i], page, PROT_READ | PROT_WRITE));
+	}
+	CHECK(emu_arm64_vm_protect(&vm, shared, page, PROT_NONE) == 0 && !emu_arm64_vm_access(&vm, shared, page, PROT_READ));
+	CHECK(emu_arm64_vm_protect(&vm, memory, page, PROT_READ) == 0 && !emu_arm64_vm_access(&vm, memory, page, PROT_WRITE));
+	CHECK(emu_arm64_vm_unmap(&vm, shared, page) == 0 && emu_arm64_vm_unmap(&vm, memory, page) == 0);
+	fclose(file);
+	emu_arm64_vm_destroy(&vm);
+}
+
 int main(void)
 {
 	test_guest_pages();
@@ -579,6 +603,7 @@ int main(void)
 	test_concurrent_exchanges(page);
 	test_futex_unmap(page);
 	test_syscall_buffers(page);
+	test_writable_is_readable(page);
 	test_fork_advice(page);
 	test_write_protected_by_userfaultfd();
 	test_owned_memory(page);
