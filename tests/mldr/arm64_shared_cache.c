@@ -180,6 +180,24 @@ static void check_fault(struct guest guest)
 	CHECK(state.pc == CACHE_ADDRESS + LOAD * 4 + 8 && state.x[0] == 5);
 }
 
+// The memory of the translations that this process has a copy of its own of, in KiB.
+static unsigned long private_translations(void)
+{
+	FILE* const maps = fopen("/proc/self/smaps", "r");
+	CHECK(maps);
+	char line[1024];
+	bool translations = false;
+	unsigned long total = 0, start, end_of_range, kib;
+	while (fgets(line, sizeof(line), maps)) {
+		if (sscanf(line, "%lx-%lx ", &start, &end_of_range) == 2)
+			translations = strstr(line, "/translations.") != NULL;
+		else if (translations && sscanf(line, "Anonymous: %lu", &kib) == 1)
+			total += kib;
+	}
+	fclose(maps);
+	return total;
+}
+
 static void record(void)
 {
 	const struct guest guest = begin();
@@ -197,6 +215,7 @@ static void check_loaded(void)
 	check_results(guest);
 	check_fault(guest);
 	CHECK(fetches == 0);
+	CHECK(private_translations() == 0); // programs share the code they run
 
 	// iOS's dyld looks at the file at another address before it maps the cache.
 	end(guest);
@@ -224,8 +243,21 @@ static void check_loaded(void)
 	CHECK(mprotect((void*)CACHE_ADDRESS, PAGE, PROT_READ | PROT_WRITE) == 0);
 	*(uint32_t*)CACHE_ADDRESS = 0x91002000;
 	darling_emu_arm64_invalidate(guest.process, CACHE_ADDRESS, 4);
-	CHECK(run(guest, ADD).x[0] == 9);
+	CHECK(run(guest, ADD).x[0] == 9 && run(guest, CALL).x[0] == 17);
 	end(guest);
+
+	// And for a function that only other translated code has called so far, or none.
+	for (int called = 0; called < 2; ++called) {
+		guest = begin();
+		map_cache(guest, "dyld_sim_shared_cache_arm64");
+		if (called)
+			CHECK(run(guest, CALL).x[0] == 15);
+		CHECK(mprotect((void*)CACHE_ADDRESS, PAGE, PROT_READ | PROT_WRITE) == 0);
+		*(uint32_t*)CACHE_ADDRESS = 0x91002000;
+		darling_emu_arm64_invalidate(guest.process, CACHE_ADDRESS, 4);
+		CHECK(run(guest, CALL).x[0] == 17 && run(guest, ADD).x[0] == 9);
+		end(guest);
+	}
 
 	// Another cache at the same addresses, even with the same code.
 	write_cache("other", "another cache id");
