@@ -55,6 +55,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #if DARLING_EMU_COMPAT32
 #include "emu/emu_compat32.h"
 #endif
+#include "host_memory.h"
 #include "socket_bitmap.h"
 #include "image_protection.h"
 #include "interpreter_path.h"
@@ -253,6 +254,8 @@ int main(int argc, char** argv, char** envp)
 	const char* exec_path_env;
 	const char* external_guest;
 	cpu_type_t forced_arch;
+
+	mldr_return_freed_memory();
 
 #if DARLING_EMU_GUEST_ARM64
 	if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "--translate-arm64-shared-cache"))

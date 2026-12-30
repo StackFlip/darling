@@ -21,6 +21,7 @@ target_include_directories(mldr_dserver_rpc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/
 set(mldr_sources
 	mldr.c
 	socket_bitmap.c
+	host_memory.c
 	image_protection.c
 	interpreter_path.c
 	dylinker_path.c
@@ -211,6 +212,12 @@ target_include_directories(mldr_socket_bitmap_test PRIVATE ${CMAKE_CURRENT_SOURC
 target_compile_options(mldr_socket_bitmap_test PRIVATE -pthread)
 target_link_options(mldr_socket_bitmap_test PRIVATE -pthread)
 add_test(NAME mldr_socket_bitmap COMMAND mldr_socket_bitmap_test)
+
+add_executable(mldr_host_memory_test ${CMAKE_SOURCE_DIR}/tests/mldr/host_memory.c host_memory.c)
+target_include_directories(mldr_host_memory_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(mldr_host_memory_test PRIVATE -pthread)
+target_link_options(mldr_host_memory_test PRIVATE -pthread)
+add_test(NAME mldr_host_memory COMMAND mldr_host_memory_test)
 
 add_executable(mldr_native_fork_test ${CMAKE_SOURCE_DIR}/tests/mldr/native_fork.c elfcalls/native_fork.c socket_bitmap.c)
 target_include_directories(mldr_native_fork_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
