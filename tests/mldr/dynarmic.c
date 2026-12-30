@@ -818,7 +818,8 @@ static void test_direct_memory(void)
 // to memory directly, which shows which of the two ran. A load or a store that faults in an interpreted block stops at
 // that instruction with the registers from before it, and the floating-point instructions after the loop, which the
 // interpreter leaves alone, run translated.
-enum { INTERP_COPY = 64, INTERP_RUNS = 64 };
+// Two CPUs take turns. Neither runs the code often enough by itself (16 times) for a translation, both together do.
+enum { INTERP_COPY = 64, INTERP_RUNS = 20 };
 static const uint32_t interp_code[] = {
 	0x91000463, // add x3, x3, #1
 	0xf9400002, // ldr x2, [x0] (+4)
@@ -834,7 +835,7 @@ static const uint32_t interp_code[] = {
 
 static void test_interpreter(void)
 {
-	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(1,
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(2,
 		DARLING_EMU_ARM64_DIRECT_MEMORY | DARLING_EMU_ARM64_INTERPRET_COLD, 0);
 	CHECK(process);
 	atomic_store(&direct.data_calls, 0);
@@ -850,7 +851,8 @@ static void test_interpreter(void)
 	const struct darling_emu_arm64_memory callbacks = {NULL, direct_read, direct_write, direct_exchange,
 		(uintptr_t)direct_page(7)};
 	struct darling_emu_arm64* cpu = darling_emu_arm64_create(process, &callbacks);
-	CHECK(cpu);
+	struct darling_emu_arm64* other = darling_emu_arm64_create(process, &callbacks);
+	CHECK(cpu && other);
 
 	uint64_t* data = (uint64_t*)direct_page(0);
 	data[0] = 5;
@@ -860,7 +862,7 @@ static void test_interpreter(void)
 		state = (struct darling_emu_arm64_state){.pc = (uintptr_t)direct.code, .x = {(uintptr_t)data, 0, 0, 0, 3}};
 		data[1] = 0;
 		const unsigned long before = atomic_load(&direct.data_calls);
-		const struct darling_emu_arm64_exit stop = darling_emu_arm64_run(cpu, &state);
+		const struct darling_emu_arm64_exit stop = darling_emu_arm64_run(run % 2 ? other : cpu, &state);
 		const unsigned long calls = atomic_load(&direct.data_calls) - before;
 		CHECK(stop.reason == DARLING_EMU_ARM64_SVC && state.pc == (uintptr_t)direct.code + 40);
 		CHECK(state.x[1] == 15 && state.x[2] == 5 && state.x[3] == 1 && state.x[4] == 0 && state.x[5] == 30);
@@ -897,6 +899,7 @@ static void test_interpreter(void)
 	CHECK(state.pc == (uintptr_t)direct.code + 2 * INTERP_COPY + 12);
 	CHECK(state.x[1] == 17 && state.x[2] == 7 && state.x[3] == 1 && state.x[4] == 3 && read_only[1] == 77);
 
+	darling_emu_arm64_destroy(other);
 	darling_emu_arm64_destroy(cpu);
 	darling_emu_arm64_destroy_process(process);
 	direct_restore(2);
@@ -1017,6 +1020,51 @@ static void run_patch(struct darling_emu_arm64* cpu, uint16_t value)
 		.pc = shared_address(PATCH_FUNCTION), .x = {0, movz_x0(value), shared_address(LOAD_FUNCTION)},
 	};
 	CHECK(darling_emu_arm64_run(cpu, &state).reason == DARLING_EMU_ARM64_SVC);
+}
+
+// Anonymous memory of this process in KB.
+static long anonymous_memory(void)
+{
+	FILE* file = fopen("/proc/self/status", "r");
+	CHECK(file);
+	char line[128];
+	long kilobytes = -1;
+	while (fgets(line, sizeof(line), file))
+		sscanf(line, "RssAnon: %ld", &kilobytes);
+	fclose(file);
+	CHECK(kilobytes > 0);
+	return kilobytes;
+}
+
+/*
+ * Code that runs only once costs no memory for each thread that runs it. The interpreter counts how often every block
+ * ran; with a table of addresses for each thread, this chain took 3 MB for each of them. Four runs are too few for a
+ * translation, also for blocks that share a counter: translations would take memory too.
+ */
+enum { COLD_CPUS = 4, COLD_LIMIT_KB = 1024 };
+
+static void test_cold_code_memory(void)
+{
+	shared_code_init();
+	struct darling_emu_arm64_process* process = darling_emu_arm64_create_process(COLD_CPUS,
+		DARLING_EMU_ARM64_DIRECT_MEMORY | DARLING_EMU_ARM64_INTERPRET_COLD, 0);
+	CHECK(process);
+	struct darling_emu_arm64* cpus[COLD_CPUS];
+	for (unsigned i = 0; i < COLD_CPUS; ++i) {
+		cpus[i] = darling_emu_arm64_create(process, &shared_callbacks);
+		CHECK(cpus[i] && run_chain(cpus[i], CHAIN_BLOCKS - 64, 0) == 64);
+	}
+	const long before = anonymous_memory();
+	for (unsigned i = 0; i < COLD_CPUS; ++i)
+		CHECK(run_chain(cpus[i], 0, 0) == CHAIN_BLOCKS);
+	const long grown = anonymous_memory() - before;
+	if (grown > COLD_LIMIT_KB) {
+		fprintf(stderr, "code that ran once on %d CPUs took %ld KB\n", COLD_CPUS, grown);
+		CHECK(false);
+	}
+	for (unsigned i = 0; i < COLD_CPUS; ++i)
+		darling_emu_arm64_destroy(cpus[i]);
+	darling_emu_arm64_destroy_process(process);
 }
 
 /*
@@ -2452,5 +2500,6 @@ int main(void)
 	test_persistent_cache_partial_remap();
 	test_aot_translations();
 	test_interpreter();
+	test_cold_code_memory();
 	return 0;
 }
