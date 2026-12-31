@@ -17,6 +17,7 @@ leading/trailing whitespace, signs, out-of-budget values and numeric overflows.
 It injects `setenv` failure with absent and existing counters and verifies that
 no exec or cleanup follows. It also covers failed exec cleanup, failed
 `readlink`, a free range, mapping errors and a probe at the wrong address.
+On x86_64 it covers new mappings below, in and above the shared region.
 
 A child then repeatedly executes the test binary with real `execv` and a
 persistent simulated mapping conflict. The parent requires exactly the eight

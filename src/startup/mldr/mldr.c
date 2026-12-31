@@ -1137,11 +1137,35 @@ void __mldr_close_process_lifetime_pipe(int fd) {
 	}
 }
 
+#if __x86_64__
+// Every x86_64 process on Darwin has the shared region in this range (SHARED_REGION_BASE_X86_64), so nothing else is
+// mapped there. The dyld of an iOS simulator relies on that: it maps its shared cache over whatever is in the range.
+#define SHARED_REGION_START 0x7ff800000000UL
+#define SHARED_REGION_END 0x7ffffe000000UL
+// More than is mapped before the program's libraries.
+#define SHARED_REGION_MARGIN (1UL << 30)
+
+// Linux maps from a random address downwards, and that address can be in the range: the program's own libraries would
+// be there, and the cache would replace their code while it runs.
+static bool new_mappings_meet_shared_region(void) {
+	void* probe = mmap(NULL, PAGE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (probe == MAP_FAILED)
+		return false; // let the mappings of the program report the error
+	munmap(probe, PAGE_SIZE);
+	return (uintptr_t)probe >= SHARED_REGION_START - SHARED_REGION_MARGIN && (uintptr_t)probe < SHARED_REGION_END;
+}
+#else
+static bool new_mappings_meet_shared_region(void) {
+	return false;
+}
+#endif
+
 // The Linux stack, the vdso and other early mappings land at a random place
 // near the top of the address space, which is where the Darwin commpage and the
 // main thread stack below it have to go (on every architecture, the commpage
 // address is fixed). Now and then the kernel puts one of them in that range. If
-// it is taken, execute ourselves again to get another placement.
+// it is taken, or new mappings would land in the shared region, execute
+// ourselves again to get another placement.
 static void ensure_top_range_free(struct load_results* lr, bool is_64_bit, unsigned long stack_size) {
 #if DARLING_EMU_GUEST32
 	// An emulated 32-bit guest is not a 32-bit host process: the host's stack is far above 4 GiB, and
@@ -1162,7 +1186,7 @@ static void ensure_top_range_free(struct load_results* lr, bool is_64_bit, unsig
 	void* probe = compatible_mmap((void*)start, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 	if (probe != MAP_FAILED) {
 		munmap(probe, length);
-		if (probe == (void*)start)
+		if (probe == (void*)start && !(is_64_bit && new_mappings_meet_shared_region()))
 			return;
 	} else if (errno != EEXIST) {
 		return; // let the mappings below report the error

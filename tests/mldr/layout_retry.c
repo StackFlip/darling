@@ -65,9 +65,10 @@ static int retry_uname(struct utsname*);
 	} \
 } while (0)
 
-static int maps, unmaps, links, sets, execs, unsets;
+static int maps, probes, unmaps, links, sets, execs, unsets;
 static int map_mode, map_error, fail_readlink, fail_setenv;
 static int chain_mode, chain_fd;
+static uintptr_t next_mapping; // where Linux puts a mapping without an address
 static char next_count[16];
 static char** expected_argv;
 
@@ -86,6 +87,12 @@ static int retry_uname(struct utsname* name)
 
 static void* retry_mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
+	if (addr == NULL) {
+		++probes;
+		CHECK(length == PAGE_SIZE && prot == PROT_NONE && (flags & MAP_ANONYMOUS) && !(flags & MAP_FIXED) && fd == -1);
+		errno = ENOMEM;
+		return next_mapping ? (void*)next_mapping : MAP_FAILED;
+	}
 	++maps;
 	CHECK(addr == (void*)(TOP_COMMPAGE - 0x10000UL) && length == 0x11000);
 	CHECK(prot == PROT_NONE && (flags & MAP_ANONYMOUS) && fd == -1 && offset == 0);
@@ -97,6 +104,10 @@ static void* retry_mmap(void* addr, size_t length, int prot, int flags, int fd, 
 
 static int retry_munmap(void* addr, size_t length)
 {
+	if (next_mapping && addr == (void*)next_mapping) {
+		CHECK(length == PAGE_SIZE && probes == 1);
+		return 0;
+	}
 	++unmaps;
 	CHECK(length == 0x11000);
 	CHECK(addr == (void*)(map_mode == 1 ? (TOP_COMMPAGE - 0x10000UL) : (TOP_COMMPAGE - 0x20000UL)));
@@ -150,9 +161,10 @@ static int retry_execv(const char* path, char* const argv[])
 
 static void reset(const char* value)
 {
-	maps = unmaps = links = sets = execs = unsets = 0;
+	maps = probes = unmaps = links = sets = execs = unsets = 0;
 	map_mode = fail_readlink = fail_setenv = 0;
 	map_error = EEXIST;
+	next_mapping = 0x7e0000000000UL;
 	next_count[0] = '\0';
 	CHECK(unsetenv(LAYOUT_RETRY_ENV) == 0);
 	if (value) CHECK(setenv(LAYOUT_RETRY_ENV, value, 1) == 0);
@@ -273,6 +285,22 @@ int main(int argc, char** argv)
 	reset("0"); map_mode = 2; invoke();
 	CHECK(unmaps == 1 && links == 1 && sets == 1 && execs == 1 && unsets == 1);
 	puts("PASS: free range, mapping error, misplaced probe and readlink failure");
+
+#if defined(__x86_64__)
+	// Where new mappings land, and whether the loader has to try again.
+	static const struct { uintptr_t at; bool again; } placements[] = {
+		{ 0x7e55ab000000UL, false }, { 0x7ff700000000UL, false }, { 0x7ff7bffff000UL, false },
+		{ 0x7ff7c0000000UL, true }, { 0x7ff909424000UL, true }, { 0x7ffbf7fff000UL, true },
+		{ 0x7ffffdfff000UL, true }, { 0x7ffffe000000UL, false }, { 0, false },
+	};
+	for (size_t i = 0; i < sizeof(placements) / sizeof(placements[0]); ++i) {
+		reset("0"); map_mode = 1; next_mapping = placements[i].at; invoke();
+		CHECK(probes == 1 && unmaps == 1 && execs == placements[i].again && sets == placements[i].again);
+	}
+	reset("8"); map_mode = 1; next_mapping = 0x7ff909424000UL; invoke();
+	CHECK(execs == 0); unchanged("8");
+	puts("PASS: another try when new mappings would land in the shared region");
+#endif
 
 	bounded_chain();
 	puts("PASS: persistent conflict stops after exactly eight real re-execs");
