@@ -58,6 +58,11 @@ constexpr size_t default_private_cache = 128 * 1024 * 1024;
 constexpr size_t default_shared_cache = 512 * 1024 * 1024;
 // DARLING_EMU_ARM64_INTERPRET_COLD: how many times a block runs in the interpreter before it is translated.
 constexpr size_t interpret_threshold = 16;
+// Entries of the table that finds the translation for an indirect branch, 16 bytes each. A program soon uses all of its
+// pages, so a large table costs every program of a simulator megabytes. Most branches never get here: they are linked, or
+// found in the return stack or in the smaller table before this one. All programs need the same size, or they could not
+// share the saved translations.
+constexpr size_t dispatch_entries = 64 * 1024;
 // Below 8 MiB Dynarmic's own prelude and safety margin take too much of a cache.
 constexpr size_t minimum_cache = 8 * 1024 * 1024;
 
@@ -756,6 +761,7 @@ darling_emu_arm64_process::darling_emu_arm64_process(size_t limit, uint32_t flag
 {
 	if (!shares_code(flags))
 		return;
+	A64::Jit::SetFastDispatchEntries(dispatch_entries);
 	code = A64::Jit::MakeSharedCode(config());
 	// What Dynarmic's prelude leaves must stay above the low water mark after a reset, or every translation would
 	// ask for another.
