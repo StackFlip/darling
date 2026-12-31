@@ -6,6 +6,7 @@
 #include "emu_arm64.h"
 #include "emu_arm64_backend.h"
 #include "emu_arm64_image.h"
+#include "emu_arm64_layout.h"
 #include "emu_arm64_hostlib.h"
 #include "emu_arm64_signals.h"
 #include "emu_arm64_syscall.h"
@@ -1710,8 +1711,14 @@ static void open_translation_cache(const struct load_results* lr)
 	if ((mkdir(directory, 0700) != 0 && errno != EEXIST) || lstat(directory, &st) != 0 || !S_ISDIR(st.st_mode) ||
 		st.st_uid != geteuid() || (st.st_mode & 077))
 		goto early;
-	if (open_code_cache(process, directory, main_image) >= 0)
+	if (open_code_cache(process, directory, main_image) >= 0) {
 		code_cache_open = true;
+		// Saved translations are for the addresses where the libraries were. So these are the same each time in this
+		// prefix, as macOS keeps the address of its shared cache until the computer starts again.
+		uint64_t seed;
+		if (emu_arm64_layout_seed(directory, &seed))
+			emu_arm64_vm_start_anonymous(&guest_vm, seed);
+	}
 early:
 	for (size_t i = 0; (code_cache_open || aot_store_open) && i < early_image_count; i++)
 		map_code_image(process, &early_images[i]);

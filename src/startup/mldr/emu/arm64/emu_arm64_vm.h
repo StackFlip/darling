@@ -54,6 +54,10 @@ struct emu_arm64_vm {
 void emu_arm64_vm_destroy(struct emu_arm64_vm* vm);
 bool emu_arm64_vm_register(struct emu_arm64_vm* vm, uintptr_t start, size_t size, int prot);
 
+// Where the next mapping without an address goes, and the following ones after it: the place that random stands for in the
+// range for such mappings. Without this call the first one chooses a random place itself.
+void emu_arm64_vm_start_anonymous(struct emu_arm64_vm* vm, uint64_t random);
+
 // Pin the mappings and futex registry across the host fork.
 void emu_arm64_vm_fork_lock(struct emu_arm64_vm* vm);
 void emu_arm64_vm_fork_finish(struct emu_arm64_vm* vm, bool child);

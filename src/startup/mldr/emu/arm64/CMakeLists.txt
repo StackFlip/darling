@@ -92,6 +92,11 @@ target_include_directories(mldr_arm64_image_test PRIVATE "${CMAKE_CURRENT_SOURCE
 target_compile_definitions(mldr_arm64_image_test PRIVATE _GNU_SOURCE)
 add_test(NAME mldr_arm64_image COMMAND mldr_arm64_image_test)
 
+add_executable(mldr_arm64_layout_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_layout.c" emu_arm64_layout.c)
+target_include_directories(mldr_arm64_layout_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(mldr_arm64_layout_test PRIVATE _GNU_SOURCE)
+add_test(NAME mldr_arm64_layout COMMAND mldr_arm64_layout_test)
+
 add_executable(mldr_arm64_syscall_test "${CMAKE_SOURCE_DIR}/tests/mldr/arm64_syscall.c" emu_arm64_host_syscall.c emu_arm64_syscall.c emu_arm64_vm.c)
 target_include_directories(mldr_arm64_syscall_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(mldr_arm64_syscall_test PRIVATE _GNU_SOURCE)

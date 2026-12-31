@@ -320,13 +320,25 @@ static void* map_exact(uintptr_t addr, size_t size, int prot, int flags, int fd,
 	return mapped;
 }
 
+static uintptr_t anonymous_place(uint64_t random)
+{
+	const uintptr_t slots = (EMU_ARM64_ANON_LIMIT - EMU_ARM64_ANON_BASE) / EMU_ARM64_PAGE_SIZE;
+	return EMU_ARM64_ANON_BASE + (random % slots) * EMU_ARM64_PAGE_SIZE;
+}
+
 static uintptr_t anonymous_start(void)
 {
 	uint64_t random;
 	if (syscall(SYS_getrandom, &random, sizeof(random), 0) != (long)sizeof(random))
 		random = (uintptr_t)&random;
-	const uintptr_t slots = (EMU_ARM64_ANON_LIMIT - EMU_ARM64_ANON_BASE) / EMU_ARM64_PAGE_SIZE;
-	return EMU_ARM64_ANON_BASE + (random % slots) * EMU_ARM64_PAGE_SIZE;
+	return anonymous_place(random);
+}
+
+void emu_arm64_vm_start_anonymous(struct emu_arm64_vm* vm, uint64_t random)
+{
+	lock_vm(vm, true);
+	vm->next_anonymous = anonymous_place(random);
+	unlock_vm(vm);
 }
 
 static void* map_anonymous_locked(struct emu_arm64_vm* vm, uintptr_t hint, size_t size,

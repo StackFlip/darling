@@ -253,6 +253,34 @@ static void test_anonymous_placement(void)
 	emu_arm64_vm_destroy(&vm);
 }
 
+// Two programs that start from the same random number get the same addresses for the same requests, which their saved
+// translations need, also at the end of the range, where the search begins again at its start.
+static void test_same_places_from_the_same_number(void)
+{
+	const uint64_t slots = (EMU_ARM64_ANON_LIMIT - EMU_ARM64_ANON_BASE) / EMU_ARM64_PAGE_SIZE;
+	const uint64_t numbers[] = {0, 12345, UINT64_C(0xfedcba9876543210), slots - 1};
+	const size_t sizes[] = {1, 40000, 3 * EMU_ARM64_PAGE_SIZE, 1 << 20};
+	enum { COUNT = sizeof(sizes) / sizeof(sizes[0]) };
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	for (size_t n = 0; n < sizeof(numbers) / sizeof(numbers[0]); ++n) {
+		long places[2][COUNT];
+		for (int run = 0; run < 2; ++run) {
+			struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
+			emu_arm64_vm_start_anonymous(&vm, numbers[n]);
+			for (size_t i = 0; i < COUNT; ++i) {
+				places[run][i] = emu_arm64_vm_map(&vm, 0, sizes[i], PROT_READ, flags, -1, 0);
+				CHECK((uint64_t)places[run][i] >= EMU_ARM64_ANON_BASE);
+				CHECK((uint64_t)places[run][i] + sizes[i] <= EMU_ARM64_ANON_LIMIT);
+			}
+			for (size_t i = 0; i < COUNT; ++i)
+				CHECK(emu_arm64_vm_unmap(&vm, places[run][i], sizes[i]) == 0);
+			emu_arm64_vm_destroy(&vm);
+		}
+		CHECK((uint64_t)places[0][0] == EMU_ARM64_ANON_BASE + numbers[n] % slots * EMU_ARM64_PAGE_SIZE);
+		CHECK(memcmp(places[0], places[1], sizeof(places[0])) == 0);
+	}
+}
+
 // SHARED_REGION_BASE_ARM64 and SHARED_REGION_SIZE_ARM64 (osfmk/mach/shared_region.h): dyld maps its cache there at
 // fixed addresses, after the program has allocated memory.
 static void test_anonymous_memory_leaves_the_shared_region_free(void)
@@ -555,6 +583,7 @@ int main(void)
 	test_guest_pages();
 	test_remap();
 	test_anonymous_placement();
+	test_same_places_from_the_same_number();
 	test_anonymous_memory_leaves_the_shared_region_free();
 	struct invalidation event = {0};
 	struct emu_arm64_vm vm = EMU_ARM64_VM_INITIALIZER;
